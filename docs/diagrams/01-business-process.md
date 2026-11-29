@@ -71,7 +71,7 @@ Sources: `docs/DESIGN-2026-10-13.md` §6–§7, `PRODUCT.md` (Roadmap), `contrac
 
 | ID | As-Is → To-Be | Status | Owner | Evidence |
 |---|---|---|---|---|
-| G1 | person path ปิด (ไม่มี `IDENTITY_GOOGLE_CLIENT_IDS`) → owner login ด้วย Google ได้ (client id ตั้งแล้ว 2026-11-28; เหลือทดสอบ login จริง) | todo | owner | `docs/PLATFORM-SERVICES-CUTOVER.md` step 3 (owner ตั้ง client id); `src/platform_identity/google.py` |
+| G1 | person path ปิด (ไม่มี `IDENTITY_GOOGLE_CLIENT_IDS`) → owner login ด้วย Google ได้ (client id ตั้งแล้ว 2026-11-28; owner login จริงผ่าน finance.bookchaowalit.com 2026-11-29) | done | owner | `docs/PLATFORM-SERVICES-CUTOVER.md` step 3 (owner ตั้ง client id); `src/platform_identity/google.py` |
 | G2 | shadow รันอยู่ ยังไม่มีรายงาน parity → parity report + rollback rehearsal (steps 4–5) | todo | claude | `PRODUCT.md` Roadmap (planned [ต้องยืนยัน]) |
 | G3 | cells เชื่อ issuer `empire-platform` → เชื่อ issuer นี้, ล็อกอินรวม (step 6 cutover) | decide | owner | `PRODUCT.md` Roadmap: needs owner approval |
 | G4 | identity อยู่ใน DB ของ platform-empire → Neon project ของตัวเอง + logical replication, แล้วลบตารางเดิมหลัง 30 วัน (steps 7–8) | todo | claude | `docs/DESIGN-2026-10-13.md` §6–§7 |
