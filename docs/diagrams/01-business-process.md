@@ -48,7 +48,7 @@ flowchart TD
 Sources: `src/platform_identity/app.py`, `src/platform_identity/tenancy.py`, `src/platform_identity/config.py`, `docs/SPEC-006-TENANCY-AND-DELEGATION.md`, `src/platform_identity/google.py`, `src/platform_identity/service_clients.py`, `README.md`, `PRODUCT.md`, `docs/PLATFORM-SERVICES-CUTOVER.md`, `docs/SERVICE-CLIENTS.md`, ops record: book-platforms-status (2026-11-03) ("Only open: owner `IDENTITY_GOOGLE_CLIENT_IDS`")
 
 ข้อสังเกต As-Is:
-- person path เปิดแล้วตั้งแต่ 2026-11-28: `IDENTITY_GOOGLE_CLIENT_IDS` มี client `finance-suite-web` (ก่อนหน้านั้น `GoogleVerifier.external_subject` โยน `InvalidIdToken("no Google client is configured")`); ยังไม่มี login จริงบน production
+- person path เปิดแล้วตั้งแต่ 2026-11-28: `IDENTITY_GOOGLE_CLIENT_IDS` มี client `finance-suite-web` (ก่อนหน้านั้น `GoogleVerifier.external_subject` โยน `InvalidIdToken("no Google client is configured")`); owner login ด้วย Google ผ่าน finance.bookchaowalit.com สำเร็จ 2026-11-29 (G1) ส่วนการแลก token และเรียกแต่ละบริการตาม cutover ขั้นที่ 5 ยังไม่ทดสอบ
 - service client path ใช้งานจริงแล้ว: `posture-monitor` → `security-api` (2026-11-03) และ `mcp-hub` (ops record)
 - tenancy path (`/v1/signup`, `/v1/members`, `/v1/invitations`, `/v1/workspace`, `/v1/me/workspaces`, `/v1/installations`, `/v1/service/installations`) และ delegated token มีในโค้ดแล้ว แต่ทำงานเมื่อ `IDENTITY_TENANCY_MODE=on` เท่านั้น (ค่าเริ่มต้น `off`) และ signup เริ่มต้นเป็น `closed` (`IDENTITY_SIGNUP_MODE`); ค่าบน production ตอนนี้ [ต้องยืนยัน]
 - มี `/v1/internal/entitlement` ด้วย (`src/platform_identity/entitlement.py`) [ต้องยืนยัน] ว่าใครเรียกและ gate อะไร
