@@ -56,12 +56,21 @@ OWN_TOKEN_LEEWAY_SECONDS = 30
 # Module level: with postponed annotations FastAPI resolves route annotations from module globals.
 Auth = Annotated[str | None, Header()]
 
-# The only platform functions this module calls (migration 0009).
-FUNCTIONS = frozenset({
-    "tenancy_signup", "tenancy_my_workspaces", "tenancy_invite", "tenancy_list_invitations",
-    "tenancy_revoke_invitation", "tenancy_accept", "tenancy_list_members", "tenancy_set_member",
-    "tenancy_remove_member", "tenancy_update_workspace", "tenancy_installations", "tenancy_install",
-})
+# The platform functions used by these routes and checked at readiness (migration 0009).
+FUNCTION_ARGUMENT_TYPES = {
+    "tenancy_signup": "text,text[],text,text,text,text,integer,jsonb,jsonb",
+    "tenancy_my_workspaces": "text",
+    "tenancy_invite": "uuid,uuid,text,text,text,text,integer",
+    "tenancy_list_invitations": "uuid,uuid",
+    "tenancy_revoke_invitation": "uuid,uuid,uuid",
+    "tenancy_accept": "text,text,text[],text[]",
+    "tenancy_list_members": "uuid,uuid",
+    "tenancy_set_member": "uuid,uuid,uuid,text[],text",
+    "tenancy_remove_member": "uuid,uuid,uuid",
+    "tenancy_update_workspace": "uuid,uuid,text,text",
+    "tenancy_installations": "uuid,uuid,integer",
+    "tenancy_install": "uuid,uuid,jsonb",
+}
 
 # Function error code → (HTTP status, OAuth-style error). Anything else is a 503.
 ERRORS: dict[str, tuple[int, str]] = {
@@ -208,7 +217,7 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
 
     def call(fn: str, *args: Any) -> Any:
         """Run one tenancy function as identity_api and commit; its error code becomes the HTTP answer."""
-        if fn not in FUNCTIONS:
+        if fn not in FUNCTION_ARGUMENT_TYPES:
             raise ValueError(f"unknown tenancy function {fn}")
         query = sql.SQL("SELECT {}({}) AS result").format(
             sql.Identifier("platform", fn), sql.SQL(", ").join(sql.Placeholder() * len(args)))
@@ -216,7 +225,7 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
             with connection() as conn:
                 conn.row_factory = dict_row
                 try:
-                    # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- composed with psycopg sql.Identifier from the FUNCTIONS allowlist; values are bound parameters
+                    # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- composed with psycopg sql.Identifier from a fixed function allowlist; values are bound parameters
                     row = conn.execute(query, args).fetchone()
                     conn.commit()
                 except psycopg.Error as exc:
