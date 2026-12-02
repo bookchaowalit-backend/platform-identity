@@ -31,7 +31,7 @@ from fastapi import FastAPI, Form, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from psycopg.rows import DictRow, dict_row
+from psycopg.rows import DictRow, dict_row, tuple_row
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -54,7 +54,12 @@ from platform_identity.service_clients import (
     ServiceClient,
     verify_assertion,
 )
-from platform_identity.tenancy import IDENTITY_AUDIENCE, TenancyConfig, own_claims
+from platform_identity.tenancy import (
+    FUNCTION_ARGUMENT_TYPES,
+    IDENTITY_AUDIENCE,
+    TenancyConfig,
+    own_claims,
+)
 from platform_identity.tenancy import register as register_tenancy
 
 log = logging.getLogger("platform_identity")
@@ -137,6 +142,12 @@ def client_address(request: Request, *, trusted_proxies: tuple[str, ...] | None 
 
 
 PLATFORM_AUDIENCE = "platform-api"
+MEMBERSHIP_LOOKUP = (
+    "SELECT i.id FROM platform.identities i"
+    " JOIN platform.memberships m ON m.identity_id = i.id AND m.workspace_id = %s"
+    " WHERE i.external_subject = %s AND i.status = 'active' AND m.status = 'active'"
+)
+MEMBERSHIP_PROBE = MEMBERSHIP_LOOKUP + " LIMIT 0"
 
 
 def _token_error(status: int, error: str, description: str) -> HTTPException:
@@ -194,6 +205,13 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
     replays = ReplayCache(clock=clock)
     failures = FailureEvents(failure_hash_key, clients)  # SPEC-007
     assertion_audiences = [f"{issuer}/v1/token", issuer]
+    required_functions = [
+        "platform.current_workspace()",
+        "platform.authorize(uuid,uuid,text,text,text,uuid,uuid,uuid,uuid,text,boolean)",
+    ]
+    if tenancy is not None:
+        required_functions.append("platform.tenancy_active(uuid,uuid,boolean)")
+        required_functions.extend(f"platform.{name}({types})" for name, types in FUNCTION_ARGUMENT_TYPES.items())
 
     @asynccontextmanager
     async def lifespan(app):
@@ -256,17 +274,24 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
         ).fetchone()
         return decision is not None and decision['decision'] == 'allow'
 
-    @app.get('/readyz', include_in_schema=False)
-    def readyz():
+    @app.get("/readyz", include_in_schema=False)
+    def readyz() -> JSONResponse:
+        ready = False
         try:
-            with connection() as conn:
-                conn.execute('SELECT 1')
-                conn.rollback()
-            if hasattr(limiter,'ready') and limiter.ready() is not True:
-                raise RateLimitUnavailable('admission unavailable')
-            return JSONResponse({'status':'ready'})
+            with connection() as conn, conn.transaction(), conn.cursor(row_factory=tuple_row) as probe:
+                probe.execute("SET TRANSACTION READ ONLY")
+                # Parse and check the exact token lookup with the runtime's column grants.
+                probe.execute(MEMBERSHIP_PROBE, (None, None))
+                result = probe.execute(
+                    "SELECT bool_and(coalesce(has_function_privilege(to_regprocedure(signature)::oid, 'EXECUTE'), false))"
+                    " FROM unnest(%s::text[]) AS required(signature)",
+                    (required_functions,),
+                ).fetchone()
+            ready = result == (True,) and (not hasattr(limiter, "ready") or limiter.ready() is True)
         except Exception:
-            return JSONResponse({'status':'unavailable'},status_code=503)
+            # Dependency details are kept out of the public health response.
+            pass
+        return JSONResponse({"status": "ready" if ready else "unavailable"}, status_code=200 if ready else 503)
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
@@ -362,12 +387,7 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
         # SPEC-006 AC-12: the owner of a suspended workspace may get identity.workspace:admin alone, to reactivate it.
         reactivation = set(scopes) == {REACTIVATION_SCOPE} and audience == IDENTITY_AUDIENCE
         with bound(workspace) as conn:
-            row = conn.execute(
-                "SELECT i.id FROM platform.identities i"
-                " JOIN platform.memberships m ON m.identity_id = i.id AND m.workspace_id = %s"
-                " WHERE i.external_subject = %s AND i.status = 'active' AND m.status = 'active'",
-                (workspace, external_subject),
-            ).fetchone()
+            row = conn.execute(MEMBERSHIP_LOOKUP, (workspace, external_subject)).fetchone()
             # Without tenancy (migration 0009 not deployed) only shared scopes are checked, as before SPEC-006.
             checked = sorted(set(scopes) & scope_permissions.keys())
             if row is not None and tenancy is not None:
