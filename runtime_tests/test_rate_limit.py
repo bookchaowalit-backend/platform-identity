@@ -245,6 +245,38 @@ def test_api_dependency_failure_is_safe_503_and_not_ready(temporary,app_keys):
         assert client.get('/readyz').json() == {'status': 'ready'}
 
 
+@pytest.mark.parametrize(('dependency', 'decide_mode'), [
+    ('primary', 'shadow'), ('primary', 'record'), ('admission', 'shadow'),
+])
+def test_read_only_database_is_not_ready_and_recovers(temporary, app_keys, dependency, decide_mode):
+    from platform_identity.rate_limit import PostgresRateLimiter, bounded_pool
+
+    install_primary_contract(temporary)
+    migrated(temporary)
+    primary = bounded_pool(temporary.runtime_dsn, max_size=1, timeout=1)
+    limiter = PostgresRateLimiter(temporary.runtime_dsn, pool_max=1, timeout=1)
+    target = primary if dependency == 'primary' else limiter._pool
+    with TestClient(make_primary_app(primary, app_keys, rate_limiter=limiter, decide_mode=decide_mode)) as client:
+        assert client.get('/readyz').status_code == 200
+        with target.connection() as conn:
+            conn.execute('SET default_transaction_read_only = on')
+        try:
+            if dependency == 'admission':
+                response = token_request(client, '203.0.113.1')
+                assert response.status_code == 503
+                assert response.json()['error'] == 'temporarily_unavailable'
+            assert client.get('/health').status_code == 200
+            readiness = client.get('/readyz')
+            assert (readiness.status_code, readiness.json()) == (503, {'status': 'unavailable'})
+        finally:
+            with target.connection() as conn:
+                conn.execute('RESET default_transaction_read_only')
+        assert client.get('/readyz').status_code == 200
+        if dependency == 'admission':
+            # The placeholder audience is rejected only after successful admission.
+            assert token_request(client, '203.0.113.1').status_code == 400
+
+
 def test_primary_readiness_requires_runtime_schema_and_grants(temporary, app_keys):
     from platform_identity.rate_limit import bounded_pool
     from platform_identity.tenancy import TenancyConfig

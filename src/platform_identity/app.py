@@ -288,8 +288,12 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
                 probe.execute("SET TRANSACTION READ ONLY")
                 # Parse and check the exact token lookup with the runtime's column grants.
                 probe.execute(MEMBERSHIP_PROBE, (None, None))
+                # Authorization writes a decision even in shadow mode, which rolls it back.
+                # Check the session default because this probe explicitly runs read-only.
                 result = probe.execute(
-                    "SELECT bool_and(coalesce(has_function_privilege(to_regprocedure(signature)::oid, 'EXECUTE'), false))"
+                    "SELECT NOT pg_is_in_recovery()"
+                    " AND NOT current_setting('default_transaction_read_only')::boolean"
+                    " AND bool_and(coalesce(has_function_privilege(to_regprocedure(signature)::oid, 'EXECUTE'), false))"
                     " FROM unnest(%s::text[]) AS required(signature)",
                     (required_functions,),
                 ).fetchone()

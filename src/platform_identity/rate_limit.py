@@ -65,7 +65,8 @@ class PostgresRateLimiter:
         row = conn.execute('SELECT checksum FROM identity_rate_limit.schema_migrations WHERE version=%s',(_VERSION,)).fetchone()
         if row != (self._checksum,):
             raise RateLimitUnavailable('admission unavailable')
-        permissions = conn.execute("SELECT NOT (rolsuper OR rolbypassrls) AND has_schema_privilege(current_user,'identity_rate_limit','USAGE') AND "
+        permissions = conn.execute("SELECT NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean AND "
+                                   "NOT (rolsuper OR rolbypassrls) AND has_schema_privilege(current_user,'identity_rate_limit','USAGE') AND "
                                    "has_table_privilege(current_user,'identity_rate_limit.windows','SELECT') AND "
                                    "has_table_privilege(current_user,'identity_rate_limit.windows','INSERT') AND "
                                    "has_table_privilege(current_user,'identity_rate_limit.windows','UPDATE') AND "
