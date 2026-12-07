@@ -20,6 +20,8 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    PublicFormat,
     load_pem_private_key,
     load_pem_public_key,
 )
@@ -64,6 +66,12 @@ class SigningKey:
         if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < 2048:
             raise ValueError("the signing key must be an RSA private key of at least 2048 bits")
         object.__setattr__(self, "_jwk", rsa_jwk(key.public_key()))
+        object.__setattr__(self, "_public_pem", key.public_key().public_bytes(
+            Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode())
+
+    @property
+    def public_pem(self) -> str:
+        return self._public_pem  # type: ignore[attr-defined]
 
     @property
     def jwk(self) -> dict[str, Any]:

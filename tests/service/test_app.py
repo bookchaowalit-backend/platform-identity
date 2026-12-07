@@ -189,6 +189,56 @@ class ServiceTest(unittest.TestCase):
                                self.platform_private, algorithm="RS256")
             self.assertEqual(self.decide({"Authorization": f"Bearer {token}"}).status_code, 401)
 
+    def identity_token(self, ttl: int = 300, key: str | None = None, **extra: Any) -> dict[str, str]:
+        now = int(time.time())
+        claims = {"iss": ISSUER, "aud": ["finance-api", "platform-api"], "sub": str(self.actor), "ws": str(self.ws),
+                  "iat": now, "exp": now + ttl, "jti": str(uuid.uuid4()), **extra}
+        claims = {k: v for k, v in claims.items() if v is not None}
+        return {"Authorization": "Bearer " + jwt.encode(claims, key or self.signing_private, algorithm="RS256")}
+
+    def test_decide_accepts_tokens_this_service_issued(self) -> None:
+        """platform-empire accepts identity tokens with platform-api; refusing them made the shadow answer 401."""
+        response = self.decide(self.identity_token(scope="decisions.decision:read"))
+        self.assertEqual(response.status_code, 200, response.text)
+        args = self.db.authorize_args[0]
+        self.assertEqual(args[:2], (self.actor, self.ws))
+        self.assertEqual(args[6:8], (None, None))
+
+    def test_a_cell_token_from_the_exchange_passes_decide(self) -> None:
+        self.client = self.cell_client()
+        identity = uuid.uuid4()
+        self.db.members[(str(self.ws), "google:1234567890")] = identity
+        token = self.exchange(self.id_token(), audience="transactions-api").json()["access_token"]
+        response = self.decide({"Authorization": f"Bearer {token}"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.db.authorize_args[-1][:2], (identity, self.ws))
+
+    def test_identity_tokens_follow_the_platform_rules(self) -> None:
+        other_private, _ = key_pair()
+        cases = [
+            (self.identity_token(ttl=7200), "token lifetime too long"),
+            (self.identity_token(**{"del": str(uuid.uuid4()), "obo": str(uuid.uuid4())}),
+             "identity tokens carry no delegation"),
+            (self.identity_token(act={"sub": str(uuid.uuid4())}), "identity tokens carry no delegation"),
+            (self.identity_token(ws=None), "invalid token"),
+            (self.identity_token(aud="finance-api"), "invalid token"),
+            (self.identity_token(key=other_private), "invalid token"),
+            ({**self.identity_token(), "x-empire-channel": "fax"}, "unknown channel"),
+        ]
+        for headers, reason in cases:
+            with self.subTest(reason=reason):
+                response = self.decide(headers)
+                self.assertEqual(response.status_code, 401, response.text)
+                self.assertEqual(response.json()["detail"]["reason"], reason)
+        self.assertEqual(self.db.authorize_args, [])
+
+    def test_identity_issuer_must_differ_from_the_platform_issuer(self) -> None:
+        with self.assertRaises(ValueError):
+            TokenVerifier(StaticKey(self.platform_public), PLATFORM_ISSUER,
+                          identity_issuer=PLATFORM_ISSUER, identity_keys=StaticKey(self.signing_public))
+        with self.assertRaises(ValueError):
+            TokenVerifier(StaticKey(self.platform_public), PLATFORM_ISSUER, identity_issuer=ISSUER)
+
     def test_invalid_action_is_a_validation_error(self) -> None:
         self.assertEqual(self.decide(self.platform_token(), action="not a permission").status_code, 422)
 
