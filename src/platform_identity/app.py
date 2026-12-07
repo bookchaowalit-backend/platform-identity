@@ -23,6 +23,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from typing import Annotated, Any, Literal, cast
 
 import jwt
@@ -43,7 +44,7 @@ from platform_identity.config import (
 from platform_identity.entitlement import Entitlement, finance_lookup
 from platform_identity.failure_event import FailureEvents, hash_key_from
 from platform_identity.google import InvalidIdToken
-from platform_identity.keys import SigningKey
+from platform_identity.keys import SigningKey, StaticKey
 from platform_identity.rate_limit import RateLimitUnavailable
 from platform_identity.service_clients import (
     ASSERTION_LEEWAY_SECONDS,
@@ -157,6 +158,11 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
                tenancy: TenancyConfig | None = None) -> FastAPI:
     if decide_mode not in ("shadow", "record"):
         raise ValueError("decide_mode must be shadow or record")
+    # Cell and bundle tokens this service issues carry platform-api, and platform-empire accepts them, so decide
+    # must too, or the shadow comparison answers 401 for every finance request (identity_shadow, 2026-11-29).
+    if platform_verifier.identity_issuer is None:
+        platform_verifier = replace(platform_verifier, identity_issuer=issuer,
+                                    identity_keys=StaticKey(signing_key.public_pem))
     if connect is None and connection_pool is None:
         raise ValueError('a database connection source is required')
     if trusted_proxies is not None:

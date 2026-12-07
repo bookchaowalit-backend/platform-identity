@@ -9,6 +9,11 @@ authorization. Claims:
 - ``del`` / ``obo``: delegation and the identity it acts for (both or neither)
 - ``act.sub``: initiating identity when it differs from ``sub``
 - ``scope``: narrows the permissions on exchanged tokens, never widens them
+
+platform-empire also trusts tokens issued by this service (customer sign-in; cell and
+bundle audiences carry ``platform-api``). ``identity_issuer`` accepts them here under the
+same rules as ``tasks_api.auth.TokenVerifier._verify_identity``: ``ws`` required, at most
+one hour, and no delegation (``del``/``obo``/``act``).
 """
 
 from __future__ import annotations
@@ -53,15 +58,24 @@ class TokenVerifier:
     issuer: str
     audience: str = PLATFORM_AUDIENCE
     max_lifetime: int = MAX_LIFETIME_SECONDS  # delegated tokens only
+    # This service's own tokens (both or neither); create_app sets them from its signing key.
+    identity_issuer: str | None = None
+    identity_keys: KeySource | None = None
 
     def __post_init__(self) -> None:
         if not 0 < self.max_lifetime <= HARD_MAX_LIFETIME_SECONDS:
             raise ValueError(f"max_lifetime must be between 1 and {HARD_MAX_LIFETIME_SECONDS} seconds")
+        if (self.identity_issuer is None) != (self.identity_keys is None):
+            raise ValueError("identity_issuer and identity_keys must be given together")
+        if self.identity_issuer is not None and self.identity_issuer == self.issuer:
+            raise ValueError("the identity issuer must differ from the platform issuer")
 
     def verify(self, authorization: str | None, channel: str | None) -> Principal:
         if not authorization or not authorization.startswith("Bearer "):
             raise Unauthenticated("missing bearer token")
         token = authorization.removeprefix("Bearer ")
+        if self.identity_issuer is not None and _unverified_issuer(token) == self.identity_issuer:
+            return self._verify_identity(token, channel)
         try:
             claims = decode_with_any(token, self.keys, algorithms=["RS256"], audience=self.audience,
                                      issuer=self.issuer, options={"require": REQUIRED_CLAIMS})
@@ -86,3 +100,34 @@ class TokenVerifier:
         scopes = frozenset(str(claims["scope"]).split()) if claims.get("scope") else None
         return Principal(actor=actor, workspace=workspace, initiated_by=initiated_by,
                          on_behalf_of=on_behalf_of or actor, delegation=delegation, channel=channel, scopes=scopes)
+
+    def _verify_identity(self, token: str, channel: str | None) -> Principal:
+        assert self.identity_keys is not None  # __post_init__ requires both or neither
+        try:
+            claims = decode_with_any(token, self.identity_keys, algorithms=["RS256"], audience=self.audience,
+                                     issuer=self.identity_issuer, options={"require": [*REQUIRED_CLAIMS, "ws"]})
+            if claims["exp"] - claims["iat"] > MAX_LIFETIME_SECONDS:
+                raise Unauthenticated("token lifetime too long")
+            if any(name in claims for name in ("del", "obo", "act")):
+                raise Unauthenticated("identity tokens carry no delegation")
+            actor = uuid.UUID(claims["sub"])
+            workspace = uuid.UUID(claims["ws"])
+        except Unauthenticated:
+            raise
+        except (jwt.PyJWTError, KeyUnavailable, KeyError, ValueError, TypeError) as exc:
+            raise Unauthenticated("invalid token") from exc
+        channel = channel or "api"
+        if channel not in CHANNELS:
+            raise Unauthenticated("unknown channel")
+        scopes = frozenset(str(claims["scope"]).split()) if claims.get("scope") else None
+        return Principal(actor=actor, workspace=workspace, initiated_by=actor, on_behalf_of=actor,
+                         delegation=None, channel=channel, scopes=scopes)
+
+
+def _unverified_issuer(token: str) -> str | None:
+    """Only selects which key to verify with; the chosen path verifies the issuer again."""
+    try:
+        issuer = jwt.decode(token, options={"verify_signature": False}).get("iss")
+    except jwt.PyJWTError:
+        return None
+    return issuer if isinstance(issuer, str) else None
