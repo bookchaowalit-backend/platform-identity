@@ -37,6 +37,10 @@ class Unauthenticated(Exception):
     pass
 
 
+class _NotIdentityToken(Exception):
+    """The token is not signed by this service; it is then checked as a platform token."""
+
+
 class KeySource(Protocol):
     def keys(self, kid: str | None) -> list[object]: ...
 
@@ -74,8 +78,11 @@ class TokenVerifier:
         if not authorization or not authorization.startswith("Bearer "):
             raise Unauthenticated("missing bearer token")
         token = authorization.removeprefix("Bearer ")
-        if self.identity_issuer is not None and _unverified_issuer(token) == self.identity_issuer:
-            return self._verify_identity(token, channel)
+        if self.identity_keys is not None:
+            try:
+                return self._verify_identity(token, channel)
+            except _NotIdentityToken:
+                pass  # not signed by this service: verify it as a platform token
         try:
             claims = decode_with_any(token, self.keys, algorithms=["RS256"], audience=self.audience,
                                      issuer=self.issuer, options={"require": REQUIRED_CLAIMS})
@@ -104,15 +111,20 @@ class TokenVerifier:
     def _verify_identity(self, token: str, channel: str | None) -> Principal:
         assert self.identity_keys is not None  # __post_init__ requires both or neither
         try:
-            claims = decode_with_any(token, self.identity_keys, algorithms=["RS256"], audience=self.audience,
-                                     issuer=self.identity_issuer, options={"require": [*REQUIRED_CLAIMS, "ws"]})
+            # The signature selects the path: only this service holds the key, so a token it verifies is ours and
+            # every later check is final. Nothing is read from a token before its signature is checked.
+            try:
+                claims = decode_with_any(token, self.identity_keys, algorithms=["RS256"], audience=self.audience,
+                                         issuer=self.identity_issuer, options={"require": [*REQUIRED_CLAIMS, "ws"]})
+            except (jwt.InvalidSignatureError, jwt.DecodeError) as exc:
+                raise _NotIdentityToken from exc
             if claims["exp"] - claims["iat"] > MAX_LIFETIME_SECONDS:
                 raise Unauthenticated("token lifetime too long")
             if any(name in claims for name in ("del", "obo", "act")):
                 raise Unauthenticated("identity tokens carry no delegation")
             actor = uuid.UUID(claims["sub"])
             workspace = uuid.UUID(claims["ws"])
-        except Unauthenticated:
+        except (Unauthenticated, _NotIdentityToken):
             raise
         except (jwt.PyJWTError, KeyUnavailable, KeyError, ValueError, TypeError) as exc:
             raise Unauthenticated("invalid token") from exc
@@ -122,12 +134,3 @@ class TokenVerifier:
         scopes = frozenset(str(claims["scope"]).split()) if claims.get("scope") else None
         return Principal(actor=actor, workspace=workspace, initiated_by=actor, on_behalf_of=actor,
                          delegation=None, channel=channel, scopes=scopes)
-
-
-def _unverified_issuer(token: str) -> str | None:
-    """Only selects which key to verify with; the chosen path verifies the issuer again."""
-    try:
-        issuer = jwt.decode(token, options={"verify_signature": False}).get("iss")
-    except jwt.PyJWTError:
-        return None
-    return issuer if isinstance(issuer, str) else None
