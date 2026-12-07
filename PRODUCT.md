@@ -42,7 +42,7 @@ collect that proof and then take over.
 
 | Measure | How it is read | Target | Status |
 |---|---|---|---|
-| Shadow parity | `identity_shadow outcome=match` / all outcomes in `platform-empire` logs | 100% match over 14 days before cutover | log line exists; no report yet |
+| Shadow parity | `identity_shadow outcome=match` / all outcomes in `platform-empire` logs | 100% match over 14 days before cutover | not met: 99.58% from 2026-11-29; earliest pass 2026-12-21 ([report](docs/SHADOW-PARITY-2026-12-07.md)) |
 | Availability | uptime monitor probe of `/health` | ≥ 99.5% monthly | probe exists in `platform-uptime-worker` targets |
 | Error events | Sentry issues for this service | no unresolved error before cutover | Sentry live |
 
