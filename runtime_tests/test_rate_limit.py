@@ -198,9 +198,13 @@ def install_primary_contract(temporary):
             " LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'readiness must not execute authorize'; END $$"
         )
         conn.execute("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA platform FROM PUBLIC")
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA platform TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
         conn.execute(sql.SQL("GRANT SELECT (id, external_subject, status) ON platform.identities TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
         conn.execute(sql.SQL("GRANT SELECT (workspace_id, identity_id, status) ON platform.memberships TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
         conn.execute(sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA platform TO {}").format(role))
 
 
@@ -294,12 +298,16 @@ def test_primary_readiness_requires_runtime_schema_and_grants(temporary, app_key
         assert client.get("/readyz").json() == {"status": "ready"}
         role = sql.Identifier(temporary.runtime_role)
         with psycopg.connect(temporary.admin_dsn, autocommit=True) as conn:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
             conn.execute(sql.SQL("REVOKE SELECT (external_subject) ON platform.identities FROM {}").format(role))
             assert client.get("/readyz").status_code == 503
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
             conn.execute(sql.SQL("GRANT SELECT (external_subject) ON platform.identities TO {}").format(role))
             assert client.get("/readyz").status_code == 200
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; AUTHZ_SIGNATURE is a module constant and the role a quoted sql.Identifier
             conn.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION " + AUTHZ_SIGNATURE + " FROM {}").format(role))
             assert client.get("/readyz").status_code == 503
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; AUTHZ_SIGNATURE is a module constant and the role a quoted sql.Identifier
             conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION " + AUTHZ_SIGNATURE + " TO {}").format(role))
             assert client.get("/readyz").status_code == 200
 

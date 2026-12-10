@@ -287,6 +287,7 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
             with connection() as conn, conn.transaction(), conn.cursor(row_factory=tuple_row) as probe:
                 probe.execute("SET TRANSACTION READ ONLY")
                 # Parse and check the exact token lookup with the runtime's column grants.
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- MEMBERSHIP_PROBE is a module constant; every value is a bound %s parameter
                 probe.execute(MEMBERSHIP_PROBE, (None, None))
                 # Authorization writes a decision even in shadow mode, which rolls it back.
                 # Check the session default because this probe explicitly runs read-only.
