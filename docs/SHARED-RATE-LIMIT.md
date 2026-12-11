@@ -94,11 +94,21 @@ with generic OAuth `503 temporarily_unavailable`; no raw dependency error is
 returned. A real budget refusal returns the existing `429 slow_down` shape.
 No token is minted when admission cannot be established.
 
-`GET /health` remains the original liveness endpoint. `GET /readyz` verifies
-the primary pool and configured limiter's schema version/checksum, expected
-columns, singleton, role flags and exact DML grants. Failure gives generic 503,
-without exposing which dependency or its details. No DDL is executed by probes
-or app startup. This does not certify identity's shadow parity or consumer trust.
+`GET /health` reports process liveness. `GET /readyz` checks the token
+exchange's membership query with `LIMIT 0` as the primary database role in a
+read-only transaction. It checks effective EXECUTE grants through PostgreSQL's
+privilege catalog and verifies the primary database is writable outside the
+probe. Both decision modes need write transactions. Shadow mode rolls its
+decision back. When tenancy is enabled, the probe also checks the tenancy
+function signatures and grants.
+When PostgreSQL admission is enabled, readiness checks the limiter's schema
+version and checksum, columns, singleton row, role flags, DML grants and a
+writable transaction. A read-only database reports unavailable even when the
+schema and grants are present.
+Apply the platform migrations through `0008_identity_api_role` before using the
+primary probe as a deploy check. Tenancy additionally requires its migrations
+starting at `0009_tenancy`. Dependency failures return a generic HTTP 503.
+Verify shadow parity and consumer trust separately before rollout.
 
 ## Explicit migration and grants
 

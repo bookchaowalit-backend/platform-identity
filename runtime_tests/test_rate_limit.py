@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
+from psycopg.rows import dict_row
 from service.test_app import (
     ISSUER,
     PLATFORM_ISSUER,
@@ -179,6 +180,40 @@ def make_app(limiter, app_keys):
                       trusted_proxies=())
 
 
+AUTHZ_SIGNATURE = "platform.authorize(uuid,uuid,text,text,text,uuid,uuid,uuid,uuid,text,boolean)"
+
+
+def install_primary_contract(temporary):
+    # The runtime has column grants, not table-wide SELECT. Readiness must
+    # work with the same narrowly scoped privileges as a token exchange.
+    role = sql.Identifier(temporary.runtime_role)
+    with psycopg.connect(temporary.admin_dsn) as conn:
+        conn.execute("CREATE SCHEMA platform")
+        conn.execute("CREATE TABLE platform.identities (id uuid, external_subject text, status text)")
+        conn.execute("CREATE TABLE platform.memberships (workspace_id uuid, identity_id uuid, status text)")
+        conn.execute("CREATE FUNCTION platform.current_workspace() RETURNS uuid LANGUAGE SQL AS 'SELECT NULL::uuid'")
+        conn.execute(
+            "CREATE FUNCTION platform.authorize(uuid,uuid,text,text,text,uuid,uuid,uuid,uuid,text,boolean)"
+            " RETURNS TABLE (decision text, reason text, decision_id uuid)"
+            " LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'readiness must not execute authorize'; END $$"
+        )
+        conn.execute("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA platform FROM PUBLIC")
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA platform TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+        conn.execute(sql.SQL("GRANT SELECT (id, external_subject, status) ON platform.identities TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+        conn.execute(sql.SQL("GRANT SELECT (workspace_id, identity_id, status) ON platform.memberships TO {}").format(role))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+        conn.execute(sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA platform TO {}").format(role))
+
+
+def make_primary_app(pool, app_keys, **options):
+    signing, verifier = app_keys
+    return create_app(connection_pool=pool, platform_verifier=verifier, signing_key=signing,
+                      issuer=ISSUER, google=None, token_audiences=frozenset({"identity-api"}), **options)
+
+
 def token_request(client, forwarded):
     return client.post('/v1/token',data={'grant_type':TOKEN_EXCHANGE,'subject_token':'not-used',
                        'subject_token_type':ID_TOKEN_TYPE,'audience':'unavailable','workspace':str(uuid4())},
@@ -199,15 +234,88 @@ def test_two_app_replicas_share_limit_and_ignore_spoofing(temporary,app_keys):
 
 
 def test_api_dependency_failure_is_safe_503_and_not_ready(temporary,app_keys):
-    from platform_identity.rate_limit import PostgresRateLimiter
+    from platform_identity.rate_limit import PostgresRateLimiter, bounded_pool
+    install_primary_contract(temporary)
     limiter = PostgresRateLimiter(temporary.runtime_dsn,timeout=.2)
-    with TestClient(make_app(limiter,app_keys)) as client:
+    pool = bounded_pool(temporary.runtime_dsn, max_size=1, timeout=.2)
+    with TestClient(make_primary_app(pool, app_keys, rate_limiter=limiter)) as client:
         response = token_request(client,'203.0.113.1')
         assert response.status_code == 503
         assert response.json()['error'] == 'temporarily_unavailable'
         assert 'identity_rate_limit' not in response.text
         assert client.get('/readyz').status_code == 503
         assert client.get('/health').status_code == 200
+        migrated(temporary)
+        assert client.get('/readyz').json() == {'status': 'ready'}
+
+
+@pytest.mark.parametrize(('dependency', 'decide_mode'), [
+    ('primary', 'shadow'), ('primary', 'record'), ('admission', 'shadow'),
+])
+def test_read_only_database_is_not_ready_and_recovers(temporary, app_keys, dependency, decide_mode):
+    from platform_identity.rate_limit import PostgresRateLimiter, bounded_pool
+
+    install_primary_contract(temporary)
+    migrated(temporary)
+    primary = bounded_pool(temporary.runtime_dsn, max_size=1, timeout=1)
+    limiter = PostgresRateLimiter(temporary.runtime_dsn, pool_max=1, timeout=1)
+    target = primary if dependency == 'primary' else limiter._pool
+    with TestClient(make_primary_app(primary, app_keys, rate_limiter=limiter, decide_mode=decide_mode)) as client:
+        assert client.get('/readyz').status_code == 200
+        with target.connection() as conn:
+            conn.execute('SET default_transaction_read_only = on')
+        try:
+            if dependency == 'admission':
+                response = token_request(client, '203.0.113.1')
+                assert response.status_code == 503
+                assert response.json()['error'] == 'temporarily_unavailable'
+            assert client.get('/health').status_code == 200
+            readiness = client.get('/readyz')
+            assert (readiness.status_code, readiness.json()) == (503, {'status': 'unavailable'})
+        finally:
+            with target.connection() as conn:
+                conn.execute('RESET default_transaction_read_only')
+        assert client.get('/readyz').status_code == 200
+        if dependency == 'admission':
+            # The placeholder audience is rejected only after successful admission.
+            assert token_request(client, '203.0.113.1').status_code == 400
+
+
+def test_primary_readiness_requires_runtime_schema_and_grants(temporary, app_keys):
+    from platform_identity.rate_limit import bounded_pool
+    from platform_identity.tenancy import TenancyConfig
+
+    pool = bounded_pool(temporary.runtime_dsn, max_size=1, timeout=1)
+    with TestClient(make_primary_app(pool, app_keys)) as client:
+        response = client.get("/readyz")
+        assert response.status_code == 503
+        assert response.json() == {"status": "unavailable"}
+        assert client.get("/health").status_code == 200
+
+        install_primary_contract(temporary)
+        with pool.connection() as conn:
+            conn.row_factory = dict_row  # Token and authorization routes use this on pooled connections.
+        assert client.get("/readyz").json() == {"status": "ready"}
+        role = sql.Identifier(temporary.runtime_role)
+        with psycopg.connect(temporary.admin_dsn, autocommit=True) as conn:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+            conn.execute(sql.SQL("REVOKE SELECT (external_subject) ON platform.identities FROM {}").format(role))
+            assert client.get("/readyz").status_code == 503
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; the role is a quoted sql.Identifier
+            conn.execute(sql.SQL("GRANT SELECT (external_subject) ON platform.identities TO {}").format(role))
+            assert client.get("/readyz").status_code == 200
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; AUTHZ_SIGNATURE is a module constant and the role a quoted sql.Identifier
+            conn.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION " + AUTHZ_SIGNATURE + " FROM {}").format(role))
+            assert client.get("/readyz").status_code == 503
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- fixed test DDL; AUTHZ_SIGNATURE is a module constant and the role a quoted sql.Identifier
+            conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION " + AUTHZ_SIGNATURE + " TO {}").format(role))
+            assert client.get("/readyz").status_code == 200
+
+    tenancy_pool = bounded_pool(temporary.runtime_dsn, max_size=1, timeout=1)
+    tenancy = TenancyConfig(invite_key=b"test-only-readiness-key-material")
+    with TestClient(make_primary_app(tenancy_pool, app_keys, tenancy=tenancy)) as client:
+        assert client.get("/readyz").status_code == 503
+        assert client.get("/health").status_code == 200
 
 
 def test_database_clock_rollover_and_bounded_expired_cleanup(temporary):
@@ -241,11 +349,9 @@ def test_privileged_limiter_role_is_rejected(temporary):
 
 def test_bounded_primary_pool_readiness_exhaustion_and_lifespan(temporary,app_keys):
     from platform_identity.rate_limit import bounded_pool
+    install_primary_contract(temporary)
     pool = bounded_pool(temporary.runtime_dsn,max_size=1,timeout=.1)
-    signing, verifier = app_keys
-    app = create_app(connection_pool=pool,platform_verifier=verifier,signing_key=signing,
-                     issuer=ISSUER,google=None,token_audiences=frozenset())
-    with TestClient(app) as client:
+    with TestClient(make_primary_app(pool, app_keys)) as client:
         assert client.get('/readyz').status_code == 200
         with pool.connection():
             assert client.get('/readyz').status_code == 503
