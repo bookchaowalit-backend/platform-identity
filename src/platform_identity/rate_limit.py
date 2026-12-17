@@ -48,6 +48,9 @@ def bounded_pool(dsn: str, *, max_size: int = 8, timeout: float = 5,
     return ConnectionPool(dsn,min_size=0,max_size=max_size,max_waiting=max_size*4,
                           timeout=timeout,max_lifetime=1800,max_idle=300,
                           kwargs={'connect_timeout':max(1,math.ceil(timeout))},
+                          # Neon suspends idle compute and drops its connections; test a pooled connection
+                          # before handing it out so a dead one is replaced instead of failing the request (503).
+                          check=ConnectionPool.check_connection,
                           configure=configure,reset=reset,open=True)
 
 
