@@ -282,6 +282,18 @@ class ServiceClientConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 Config.from_env(env)
 
+    def test_config_reads_the_shadow_mirror_key(self) -> None:
+        env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],
+               "IDENTITY_ISSUER": ISSUER, "IDENTITY_PLATFORM_ISSUER": PLATFORM_ISSUER,
+               "IDENTITY_PLATFORM_PUBLIC_KEY_PEM": self.public, "IDENTITY_TOKEN_AUDIENCES": "tasks-api"}
+        self.assertIsNone(Config.from_env(env).shadow_mirror_key)
+        env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
+        self.assertEqual(Config.from_env(env).shadow_mirror_key, "k" * 32)
+        self.assertNotIn("k" * 32, repr(Config.from_env(env)))
+        env["IDENTITY_SHADOW_MIRROR_KEY"] = "short"
+        with self.assertRaises(ConfigError):
+            Config.from_env(env)
+
     def test_config_reads_audience_bundles(self) -> None:
         env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],
                "IDENTITY_ISSUER": ISSUER, "IDENTITY_PLATFORM_ISSUER": PLATFORM_ISSUER,

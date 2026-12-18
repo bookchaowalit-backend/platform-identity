@@ -108,8 +108,9 @@ class ServiceTest(unittest.TestCase):
         self.client = self.make_client("shadow")
         self.actor, self.ws = uuid.uuid4(), uuid.uuid4()
 
-    def make_client(self, mode: str) -> TestClient:
+    def make_client(self, mode: str, **extra: Any) -> TestClient:
         app = create_app(
+            **extra,
             connect=self.db.connect,
             platform_verifier=TokenVerifier(StaticKey(self.platform_public), PLATFORM_ISSUER),
             signing_key=SigningKey(self.signing_private),
@@ -155,6 +156,30 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNotNone(response.json()["decision_id"])
         self.assertEqual(self.db.commits, 1)
+
+    def test_record_mode_answers_a_mirrored_decide_without_recording_it(self) -> None:
+        mirror = "m" * 40
+        self.client = self.make_client("record", shadow_mirror_key=mirror)
+        response = self.decide({**self.platform_token(), "x-identity-shadow-key": mirror})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"decision": "allow", "reason": "allowed", "decision_id": None})
+        self.assertEqual(response.headers["x-identity-decide-mode"], "shadow")
+        self.assertEqual(self.db.commits, 0)
+
+    def test_record_mode_records_when_the_mirror_marker_is_wrong_or_unset(self) -> None:
+        self.client = self.make_client("record", shadow_mirror_key="m" * 40)
+        response = self.decide({**self.platform_token(), "x-identity-shadow-key": "x" * 40})
+        self.assertEqual(response.headers["x-identity-decide-mode"], "record")
+        self.assertEqual(self.db.commits, 1)
+        # Without a configured key no caller can skip the record.
+        self.client = self.make_client("record")
+        response = self.decide({**self.platform_token(), "x-identity-shadow-key": "m" * 40})
+        self.assertIsNotNone(response.json()["decision_id"])
+        self.assertEqual(self.db.commits, 2)
+
+    def test_a_short_mirror_key_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            self.make_client("record", shadow_mirror_key="short")
 
     def test_delegated_token_passes_delegation_and_on_behalf_of(self) -> None:
         delegation, grantor = uuid.uuid4(), uuid.uuid4()
