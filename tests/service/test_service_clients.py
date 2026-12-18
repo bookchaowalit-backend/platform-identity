@@ -12,7 +12,7 @@ try:
     import jwt
     from fastapi.testclient import TestClient
 
-    from platform_identity.app import ACCESS_TOKEN_TTL_SECONDS, create_app
+    from platform_identity.app import ACCESS_TOKEN_TTL_SECONDS, RateLimiter, create_app
     from platform_identity.auth import TokenVerifier
     from platform_identity.config import Config, ConfigError
     from platform_identity.google import GoogleVerifier
@@ -184,6 +184,8 @@ class ServiceClientTest(unittest.TestCase):
         self.assertEqual(response.json()["error"], "invalid_request")
 
     def test_client_credentials_requests_are_rate_limited(self) -> None:
+        # A fixed clock: 31 signed requests can cross a real minute boundary and reset the window (CI flake).
+        self.client = self.make_client(rate_limiter=RateLimiter(30, clock=lambda: 0.0))
         statuses = [self.request(self.assertion(self.other_private)).status_code for _ in range(31)]
         self.assertEqual(statuses[-1], 429)
 
