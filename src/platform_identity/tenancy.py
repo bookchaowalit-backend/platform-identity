@@ -280,8 +280,9 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
             raise _error(400, "invalid_grant", "a verified email is required")
         if not signups.allow():
             raise _error(429, "slow_down", "sign-up is busy, try again later")
-        installs = [installation_client(clients[c], scope_permissions)
-                    for c in config.default_installs.get(body.product, ()) if c in clients]
+        # One lookup per client: the registry can change between an `in` test and an index.
+        found = [clients.get(c) for c in config.default_installs.get(body.product, ())]
+        installs = [installation_client(c, scope_permissions) for c in found if c is not None]
         roles = {name: list(perms) for name, perms in config.role_templates[body.product].items()}
         # The HMAC under every live key, current first, so a key rotation keeps sign-up idempotent.
         out = call("tenancy_signup", who.subject, [_mac(k, "subject", who.subject) for k in keys], who.name,
@@ -395,7 +396,7 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
         if client_assertion_type != ASSERTION_TYPE:
             raise _error(400, "invalid_request")
         try:
-            client, claims = verify_assertion(client_assertion, dict(clients), assertion_audiences)
+            client, claims = verify_assertion(client_assertion, clients, assertion_audiences)
         except InvalidClient:
             raise _error(401, "invalid_client") from None
         if client.workspace is not None:

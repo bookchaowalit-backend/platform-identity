@@ -122,6 +122,10 @@ From `contracts/automations/v1/automations.json` and `deployments.json` in platf
 - **32 scopes per client**: 9 automations have more.
 - Clients are kept in `IDENTITY_SERVICE_CLIENTS_JSON`, so each change needs a redeploy.
 
+Update 2026-12-18: the database registry (SERVICE-CLIENTS.md, "Database registry") lifts these
+limits to 256 clients of 256 scopes, and a change no longer needs a redeploy. The text below
+describes the limits before it.
+
 So step 4 of the plan (move the automations) waits for a client registry in the database or for
 API keys.
 

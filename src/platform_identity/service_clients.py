@@ -12,11 +12,12 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
@@ -87,40 +88,45 @@ def parse_service_clients(raw: str) -> dict[str, ServiceClient]:
         raise ValueError(f"service client registry must be an object of at most {MAX_CLIENTS} clients")
     clients: dict[str, ServiceClient] = {}
     for client_id, entry in data.items():
-        if (not CLIENT_ID.fullmatch(client_id) or not isinstance(entry, dict) or not FIELDS <= set(entry)
-                or not set(entry) <= FIELDS | OPTIONAL_FIELDS):
-            raise ValueError("invalid service client entry")
-        try:
-            subject = uuid.UUID(entry["subject"])
-            workspace = None if entry["workspace"] == ANY_WORKSPACE else uuid.UUID(entry["workspace"])
-            key = load_pem_public_key(entry["public_key_pem"].replace("\\n", "\n").encode())
-        except (AttributeError, TypeError, ValueError):
-            raise ValueError("invalid service client entry") from None
-        nil = uuid.UUID(int=0)
-        if nil in (subject, workspace) or subject == workspace:
-            raise ValueError("service client subject and workspace must be distinct, non-nil UUIDs")
-        if not isinstance(key, rsa.RSAPublicKey) or key.key_size < 2048:
-            raise ValueError("service client keys must be RSA public keys of at least 2048 bits")
-        scopes = _names(entry["scopes"], SCOPE, 32)
-        delegate_from = entry.get("delegate_from")
-        if delegate_from is not None and (not isinstance(delegate_from, str) or not AUDIENCE.fullmatch(delegate_from)):
-            raise ValueError("invalid service client entry")
-        delegable = _names(entry["delegable_scopes"], SCOPE, 32) if "delegable_scopes" in entry else frozenset()
-        if (delegable or delegate_from) and not (delegable and delegate_from and workspace is None):
-            raise ValueError("a delegating client needs workspace \"*\", delegate_from and delegable_scopes")
-        if not delegable <= scopes:
-            raise ValueError("delegable_scopes must be a subset of scopes")
-        products = _names(entry["products"], PRODUCT, 16) if "products" in entry else frozenset()
-        clients[client_id] = ServiceClient(
-            client_id=client_id, subject=subject, workspace=workspace,
-            audiences=_names(entry["audiences"], AUDIENCE, 16), scopes=scopes,
-            public_key=key, delegate_from=delegate_from, delegable_scopes=delegable, products=products)
+        clients[client_id] = parse_client_entry(client_id, entry)
     if len({c.subject for c in clients.values()}) != len(clients):
         raise ValueError("service clients must not share a subject")
     froms = [c.delegate_from for c in clients.values() if c.delegate_from]
     if len(froms) != len(set(froms)):
         raise ValueError("two service clients must not delegate from the same audience")
     return clients
+
+
+def parse_client_entry(client_id: Any, entry: Any, *, scope_limit: int = 32) -> ServiceClient:
+    """One registered client; raises ValueError without echoing the entry."""
+    if (not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id) or not isinstance(entry, dict)
+            or not FIELDS <= set(entry) or not set(entry) <= FIELDS | OPTIONAL_FIELDS):
+        raise ValueError("invalid service client entry")
+    try:
+        subject = uuid.UUID(entry["subject"])
+        workspace = None if entry["workspace"] == ANY_WORKSPACE else uuid.UUID(entry["workspace"])
+        key = load_pem_public_key(entry["public_key_pem"].replace("\\n", "\n").encode())
+    except (AttributeError, TypeError, ValueError, UnsupportedAlgorithm):
+        raise ValueError("invalid service client entry") from None
+    nil = uuid.UUID(int=0)
+    if nil in (subject, workspace) or subject == workspace:
+        raise ValueError("service client subject and workspace must be distinct, non-nil UUIDs")
+    if not isinstance(key, rsa.RSAPublicKey) or key.key_size < 2048:
+        raise ValueError("service client keys must be RSA public keys of at least 2048 bits")
+    scopes = _names(entry["scopes"], SCOPE, scope_limit)
+    delegate_from = entry.get("delegate_from")
+    if delegate_from is not None and (not isinstance(delegate_from, str) or not AUDIENCE.fullmatch(delegate_from)):
+        raise ValueError("invalid service client entry")
+    delegable = _names(entry["delegable_scopes"], SCOPE, 32) if "delegable_scopes" in entry else frozenset()
+    if (delegable or delegate_from) and not (delegable and delegate_from and workspace is None):
+        raise ValueError("a delegating client needs workspace \"*\", delegate_from and delegable_scopes")
+    if not delegable <= scopes:
+        raise ValueError("delegable_scopes must be a subset of scopes")
+    products = _names(entry["products"], PRODUCT, 16) if "products" in entry else frozenset()
+    return ServiceClient(
+        client_id=client_id, subject=subject, workspace=workspace,
+        audiences=_names(entry["audiences"], AUDIENCE, 16), scopes=scopes,
+        public_key=key, delegate_from=delegate_from, delegable_scopes=delegable, products=products)
 
 
 class ReplayCache:
@@ -151,7 +157,7 @@ class ReplayCache:
             return True
 
 
-def verify_assertion(assertion: str, clients: dict[str, ServiceClient], audiences: list[str]) -> tuple[ServiceClient, dict[str, Any]]:
+def verify_assertion(assertion: str, clients: Mapping[str, ServiceClient], audiences: list[str]) -> tuple[ServiceClient, dict[str, Any]]:
     """The registered client that signed this assertion, and its verified claims.
 
     Every failure raises the same InvalidClient so the answer does not say which check failed.
