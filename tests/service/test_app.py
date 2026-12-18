@@ -166,16 +166,23 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(response.headers["x-identity-decide-mode"], "shadow")
         self.assertEqual(self.db.commits, 0)
 
-    def test_record_mode_records_when_the_mirror_marker_is_wrong_or_unset(self) -> None:
-        self.client = self.make_client("record", shadow_mirror_key="m" * 40)
-        response = self.decide({**self.platform_token(), "x-identity-shadow-key": "x" * 40})
-        self.assertEqual(response.headers["x-identity-decide-mode"], "record")
-        self.assertEqual(self.db.commits, 1)
-        # Without a configured key no caller can skip the record.
-        self.client = self.make_client("record")
-        response = self.decide({**self.platform_token(), "x-identity-shadow-key": "m" * 40})
+    def test_record_mode_refuses_a_wrong_or_unconfigured_mirror_key(self) -> None:
+        for configured in ("m" * 40, None):
+            with self.subTest(configured=configured):
+                self.client = self.make_client("record", shadow_mirror_key=configured)
+                response = self.decide({**self.platform_token(), "x-identity-shadow-key": "x" * 40})
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertEqual(response.json()["detail"]["reason"], "mirror_key_mismatch")
+        self.assertEqual(self.db.commits, 0)
+        # Without the header a direct call is recorded as before.
+        response = self.decide(self.platform_token())
         self.assertIsNotNone(response.json()["decision_id"])
-        self.assertEqual(self.db.commits, 2)
+        self.assertEqual(self.db.commits, 1)
+
+    def test_shadow_mode_ignores_the_mirror_header(self) -> None:
+        response = self.decide({**self.platform_token(), "x-identity-shadow-key": "x" * 40})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.db.commits, 0)
 
     def test_a_short_mirror_key_is_refused(self) -> None:
         with self.assertRaises(ValueError):

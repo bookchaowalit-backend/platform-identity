@@ -339,8 +339,11 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
         # A request the platform mirrored was recorded there; only a caller holding the shared key can say so.
         mirrored = (mirror_key is not None and x_identity_shadow_key is not None
                     and hmac.compare_digest(x_identity_shadow_key.encode(), mirror_key))
-        if x_identity_shadow_key is not None and not mirrored:
-            log.warning("decide: x-identity-shadow-key did not match; recorded as a direct call")
+        if x_identity_shadow_key is not None and not mirrored and decide_mode == "record":
+            # A mirror whose key is wrong or unset here: refuse rather than record a decision twice. The mirror
+            # counts the refusal as an identity error, so the cutover gate sees it.
+            log.warning("decide: x-identity-shadow-key did not match; mirrored decide refused")
+            raise HTTPException(status_code=403, detail={"error": "deny", "reason": "mirror_key_mismatch"})
         mode = "shadow" if mirrored else decide_mode
         if principal.scopes is not None and body.action not in principal.scopes:
             raise HTTPException(status_code=403, detail={"error": "deny", "reason": "scope_insufficient"})
