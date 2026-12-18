@@ -292,9 +292,16 @@ class ServiceClientConfigTest(unittest.TestCase):
         env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
         self.assertEqual(Config.from_env(env).shadow_mirror_key, "k" * 32)
         self.assertNotIn("k" * 32, repr(Config.from_env(env)))
-        env["IDENTITY_SHADOW_MIRROR_KEY"] = "short"
+        for bad in ("short", "k" * 20 + " " + "k" * 20, "k" * 32 + "\u00e9"):
+            env["IDENTITY_SHADOW_MIRROR_KEY"] = bad
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                Config.from_env(env)
+        del env["IDENTITY_SHADOW_MIRROR_KEY"]
+        env["IDENTITY_DECIDE_MODE"] = "record"
         with self.assertRaises(ConfigError):
             Config.from_env(env)
+        env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
+        self.assertEqual(Config.from_env(env).decide_mode, "record")
 
     def test_config_reads_audience_bundles(self) -> None:
         env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],

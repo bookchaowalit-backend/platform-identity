@@ -186,8 +186,11 @@ class Config:
         if mode not in DECIDE_MODES:
             raise ConfigError(f"IDENTITY_DECIDE_MODE must be one of {', '.join(DECIDE_MODES)}")
         mirror_key = env.get("IDENTITY_SHADOW_MIRROR_KEY", "").strip() or None
-        if mirror_key is not None and len(mirror_key) < 32:
-            raise ConfigError("IDENTITY_SHADOW_MIRROR_KEY must be at least 32 characters")
+        if mirror_key is not None and (len(mirror_key) < 32 or not re.fullmatch(r"[A-Za-z0-9_.~-]+", mirror_key)):
+            raise ConfigError("IDENTITY_SHADOW_MIRROR_KEY must be at least 32 characters of A-Z a-z 0-9 _ - . ~")
+        if mode == "record" and mirror_key is None:
+            # tasks-api may still mirror every decide; without the shared key each would be recorded twice.
+            raise ConfigError("IDENTITY_DECIDE_MODE=record needs IDENTITY_SHADOW_MIRROR_KEY (same value as tasks-api)")
         audiences = frozenset(a.strip() for a in env.get("IDENTITY_TOKEN_AUDIENCES", "").split(",") if a.strip())
         if any(not re.match(AUDIENCE_PATTERN, a) for a in audiences):
             raise ConfigError("IDENTITY_TOKEN_AUDIENCES holds an invalid audience")
