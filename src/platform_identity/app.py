@@ -7,6 +7,9 @@
   answers as the platform endpoint. In ``shadow`` mode the decision is made in
   a transaction that is rolled back, so nothing is recorded twice; the
   platform mirrors its own answered requests here and logs any difference.
+  In ``record`` mode a mirrored request (``x-identity-shadow-key`` equal to
+  ``IDENTITY_SHADOW_MIRROR_KEY``) is still answered but rolled back, because
+  the platform recorded it already (CANARY-AND-ROLLBACK P2).
 - ``POST /v1/token``: RFC 8693 token exchange of a Google id_token for an
   access token bound to one audience and one workspace, or the
   ``client_credentials`` grant for a registered service client
@@ -15,6 +18,7 @@
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import logging
 import re
@@ -166,9 +170,12 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
                audience_bundles: Mapping[str, frozenset[str]] | None = None,
                bundle_token_ttl: int = BUNDLE_TOKEN_TTL_SECONDS,
                entitlement: Entitlement | None = None, failure_hash_key: bytes | None = None,
-               tenancy: TenancyConfig | None = None) -> FastAPI:
+               tenancy: TenancyConfig | None = None, shadow_mirror_key: str | None = None) -> FastAPI:
     if decide_mode not in ("shadow", "record"):
         raise ValueError("decide_mode must be shadow or record")
+    if shadow_mirror_key is not None and len(shadow_mirror_key) < 32:
+        raise ValueError("shadow_mirror_key must be at least 32 characters")
+    mirror_key = shadow_mirror_key.encode() if shadow_mirror_key else None
     # Cell and bundle tokens this service issues carry platform-api, and platform-empire accepts them, so decide
     # must too, or the shadow comparison answers 401 for every finance request (identity_shadow, 2026-11-29).
     if platform_verifier.identity_issuer is None:
@@ -326,8 +333,18 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
 
     @app.post("/v1/authz/decide", response_model=Decision, tags=["authz"])
     def decide(body: Decide, response: Response, authorization: Auth = None,
-               x_empire_channel: Channel = None) -> Decision:
+               x_empire_channel: Channel = None,
+               x_identity_shadow_key: Annotated[str | None, Header(alias="x-identity-shadow-key", include_in_schema=False)] = None) -> Decision:
         principal = caller(authorization, x_empire_channel)
+        # A request the platform mirrored was recorded there; only a caller holding the shared key can say so.
+        mirrored = (mirror_key is not None and x_identity_shadow_key is not None
+                    and hmac.compare_digest(x_identity_shadow_key.encode(), mirror_key))
+        if x_identity_shadow_key is not None and not mirrored and decide_mode == "record":
+            # A mirror whose key is wrong or unset here: refuse rather than record a decision twice. The mirror
+            # counts the refusal as an identity error, so the cutover gate sees it.
+            log.warning("decide: x-identity-shadow-key did not match; mirrored decide refused")
+            raise HTTPException(status_code=403, detail={"error": "deny", "reason": "mirror_key_mismatch"})
+        mode = "shadow" if mirrored else decide_mode
         if principal.scopes is not None and body.action not in principal.scopes:
             raise HTTPException(status_code=403, detail={"error": "deny", "reason": "scope_insufficient"})
         delegation = principal.delegation
@@ -339,14 +356,14 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
                  principal.workspace, delegation, principal.on_behalf_of if delegation else None, body.approval_id,
                  principal.channel, False),
             ).fetchone()
-            if decide_mode == "record":
+            if mode == "record":
                 conn.commit()
         if row is None:
             # platform.authorize always returns one row; fail closed instead of crashing if it does not.
             raise HTTPException(status_code=503, detail={"error": "unavailable"})
-        response.headers["x-identity-decide-mode"] = decide_mode
+        response.headers["x-identity-decide-mode"] = mode
         return Decision(decision=row["decision"], reason=row["reason"],
-                        decision_id=row["decision_id"] if decide_mode == "record" else None)
+                        decision_id=row["decision_id"] if mode == "record" else None)
 
     @app.post("/v1/token", tags=["token"])
     def token(
@@ -656,6 +673,7 @@ def main() -> None:
         bundle_token_ttl=config.bundle_token_ttl,
         decide_mode=config.decide_mode,
         tenancy=config.tenancy,
+        shadow_mirror_key=config.shadow_mirror_key,
         entitlement=None if config.entitlement_mode == "off" else Entitlement(
             config.entitlement_mode, config.entitlement_ceilings,
             finance_lookup(str(config.entitlement_url), cast(uuid.UUID, config.entitlement_subject),

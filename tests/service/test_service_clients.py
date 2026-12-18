@@ -12,7 +12,7 @@ try:
     import jwt
     from fastapi.testclient import TestClient
 
-    from platform_identity.app import ACCESS_TOKEN_TTL_SECONDS, create_app
+    from platform_identity.app import ACCESS_TOKEN_TTL_SECONDS, RateLimiter, create_app
     from platform_identity.auth import TokenVerifier
     from platform_identity.config import Config, ConfigError
     from platform_identity.google import GoogleVerifier
@@ -184,6 +184,8 @@ class ServiceClientTest(unittest.TestCase):
         self.assertEqual(response.json()["error"], "invalid_request")
 
     def test_client_credentials_requests_are_rate_limited(self) -> None:
+        # A fixed clock: 31 signed requests can cross a real minute boundary and reset the window (CI flake).
+        self.client = self.make_client(rate_limiter=RateLimiter(30, clock=lambda: 0.0))
         statuses = [self.request(self.assertion(self.other_private)).status_code for _ in range(31)]
         self.assertEqual(statuses[-1], 429)
 
@@ -281,6 +283,25 @@ class ServiceClientConfigTest(unittest.TestCase):
             env["IDENTITY_CELL_AUDIENCES"] = bad
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 Config.from_env(env)
+
+    def test_config_reads_the_shadow_mirror_key(self) -> None:
+        env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],
+               "IDENTITY_ISSUER": ISSUER, "IDENTITY_PLATFORM_ISSUER": PLATFORM_ISSUER,
+               "IDENTITY_PLATFORM_PUBLIC_KEY_PEM": self.public, "IDENTITY_TOKEN_AUDIENCES": "tasks-api"}
+        self.assertIsNone(Config.from_env(env).shadow_mirror_key)
+        env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
+        self.assertEqual(Config.from_env(env).shadow_mirror_key, "k" * 32)
+        self.assertNotIn("k" * 32, repr(Config.from_env(env)))
+        for bad in ("short", "k" * 20 + " " + "k" * 20, "k" * 32 + "\u00e9"):
+            env["IDENTITY_SHADOW_MIRROR_KEY"] = bad
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                Config.from_env(env)
+        del env["IDENTITY_SHADOW_MIRROR_KEY"]
+        env["IDENTITY_DECIDE_MODE"] = "record"
+        with self.assertRaises(ConfigError):
+            Config.from_env(env)
+        env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
+        self.assertEqual(Config.from_env(env).decide_mode, "record")
 
     def test_config_reads_audience_bundles(self) -> None:
         env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],

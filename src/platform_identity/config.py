@@ -17,6 +17,10 @@
                                docs/SERVICE-CLIENTS.md)
 ``IDENTITY_DECIDE_MODE``       ``shadow`` (default: decide, record nothing) or
                                ``record`` (record like the platform does)
+``IDENTITY_SHADOW_MIRROR_KEY`` shared with the platform mirror (secret, at least 32
+                               chars): in ``record`` mode a decide that carries it in
+                               ``x-identity-shadow-key`` is answered but not recorded,
+                               because the platform already recorded it
 ``IDENTITY_TENANCY_MODE``      ``off`` (default) or ``on``: SPEC-006 sign-up, members,
                                delegation and "*" clients; needs platform-empire 0009
 ``IDENTITY_INVITE_KEY``        HMAC key for invitation codes, emails, subjects (secret,
@@ -149,6 +153,8 @@ class Config:
     # SPEC-006 tenancy (sign-up, members, delegation, "*" clients): None until IDENTITY_TENANCY_MODE=on, which also
     # needs platform-empire migration 0009 in the database.
     tenancy: TenancyConfig | None = field(default=None, repr=False)
+    # IDENTITY_SHADOW_MIRROR_KEY: marks the platform's mirrored decides, which record mode must not record twice.
+    shadow_mirror_key: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Config:
@@ -179,6 +185,12 @@ class Config:
         mode = env.get("IDENTITY_DECIDE_MODE", "shadow").strip()
         if mode not in DECIDE_MODES:
             raise ConfigError(f"IDENTITY_DECIDE_MODE must be one of {', '.join(DECIDE_MODES)}")
+        mirror_key = env.get("IDENTITY_SHADOW_MIRROR_KEY", "").strip() or None
+        if mirror_key is not None and (len(mirror_key) < 32 or not re.fullmatch(r"[A-Za-z0-9_.~-]+", mirror_key)):
+            raise ConfigError("IDENTITY_SHADOW_MIRROR_KEY must be at least 32 characters of A-Z a-z 0-9 _ - . ~")
+        if mode == "record" and mirror_key is None:
+            # tasks-api may still mirror every decide; without the shared key each would be recorded twice.
+            raise ConfigError("IDENTITY_DECIDE_MODE=record needs IDENTITY_SHADOW_MIRROR_KEY (same value as tasks-api)")
         audiences = frozenset(a.strip() for a in env.get("IDENTITY_TOKEN_AUDIENCES", "").split(",") if a.strip())
         if any(not re.match(AUDIENCE_PATTERN, a) for a in audiences):
             raise ConfigError("IDENTITY_TOKEN_AUDIENCES holds an invalid audience")
@@ -304,6 +316,7 @@ class Config:
             entitlement_subject=ent_subject,
             entitlement_ceilings=MappingProxyType(ceilings),
             decide_mode=mode,
+            shadow_mirror_key=mirror_key,
             host=env.get("HOST", "0.0.0.0"),
             port=int(env.get("PORT", "8080")),
         )
