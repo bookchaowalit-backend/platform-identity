@@ -36,13 +36,18 @@ serves tasks, executions and the graph. Builds on [DESIGN-2026-10-13](DESIGN-202
 
 ## Steps (each with a gate and a rollback)
 
-1. **Close shadow.** Confirm #15 is live. Gate: 7 days with 0 decision differences and no 503.
-   Owner decides whether errors count against the gate (the parity report question) and 7 or 14 days.
+1. **Close shadow.** Owner gate (decision 2026-12-18): **14 consecutive days with 0 decision
+   mismatches and 0 identity errors** (503, timeout, unreachable) that are not yet fixed; tests for
+   tenant isolation, token expiry, a canary and its rollback before switching all; a check of all 51
+   automations; any auth/authz problem restarts the 14-day count. #15 is very likely live (identity
+   restarted 2026-12-17 14:09Z, no 503 since); gate start 2026-12-18, earliest pass after 2026-12-31.
+   Measured daily by `empire-monitor` (platform-empire PR #54). Canary, measures, rollback commands
+   and the automations checklist: [CANARY-AND-ROLLBACK](CANARY-AND-ROLLBACK.md); isolation and expiry tests: PR #17.
    Rollback: unset `IDENTITY_SHADOW_URL`.
 2. **Decide at identity, one cell at a time** (step 4). Before it carries every cell: set
    `IDENTITY_RATE_LIMIT_MODE=postgres` and `IDENTITY_TRUSTED_PROXIES` (SCALE-READINESS P1;
    identity is single-replica with an in-memory replay cache). Gate per cell: error rate unchanged,
-   p95 < 50 ms. Rollback: point `EMPIRE_PLATFORM_URL` back at tasks-api.
+   p95 < 50 ms. Rollback: unset the cell's decide-only URL (`EMPIRE_DECIDE_URL`; cells use `EMPIRE_PLATFORM_URL` for executions too, see CANARY-AND-ROLLBACK P1).
 3. **Every cell trusts both issuers.** Set `<CELL>_JWT_IDENTITY_ISSUER` / `_JWKS_URL`. Gate: health
    plus one authenticated read per cell. Rollback: unset.
 4. **Move automations** (step 5). First lift the limits: `MAX_CLIENTS = 32` (51 automations),
@@ -60,7 +65,7 @@ serves tasks, executions and the graph. Builds on [DESIGN-2026-10-13](DESIGN-202
 
 ## Needs the owner
 
-- The gate definition in step 1.
+- The gate definition in step 1 (decided 2026-12-18).
 - Production deploys of identity (not GitHub-connected; `railway up`).
 - One Google login per channel in step 5; maybe new Google OAuth clients for solo-web and MCP.
 - Dropping Clerk.
