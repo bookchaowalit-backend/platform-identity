@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from platform_identity.auth import Principal, TokenVerifier, Unauthenticated
+from platform_identity.client_registry import MAX_TOKEN_SCOPES, ClientRegistry
 from platform_identity.config import (
     validate_audience_bundles,
     validate_shared_scope_permissions,
@@ -188,7 +189,9 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
             raise ValueError('explicit non-wildcard trusted proxy networks required')
     scope_permissions = validate_shared_scope_permissions(shared_scope_permissions if shared_scope_permissions is not None else {})
     limiter = rate_limiter if rate_limiter is not None else RateLimiter(TOKEN_REQUESTS_PER_MINUTE)
-    clients = dict(service_clients or {})
+    # A ClientRegistry (IDENTITY_SERVICE_CLIENTS_DB=on) changes between requests; a plain mapping is fixed.
+    clients: Mapping[str, ServiceClient] = (service_clients if isinstance(service_clients, ClientRegistry)
+                                            else dict(service_clients or {}))
     if any(not c.audiences <= token_audiences for c in clients.values()):
         raise ValueError('service clients may only be registered for available token audiences')
     # Cell APIs forward the caller token to the platform PDP (audience platform-api), so a token exchanged for a
@@ -373,7 +376,8 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
         subject_token: Annotated[str | None, Form(max_length=8192)] = None,
         subject_token_type: Annotated[str | None, Form()] = None,
         workspace: Annotated[uuid.UUID | None, Form()] = None,
-        scope: Annotated[str | None, Form(max_length=2000)] = None,
+        # Up to MAX_TOKEN_SCOPES scopes of up to 129 characters (SCOPE), space separated.
+        scope: Annotated[str | None, Form(max_length=MAX_TOKEN_SCOPES * 130)] = None,
         client_assertion_type: Annotated[str | None, Form(max_length=200)] = None,
         client_assertion: Annotated[str | None, Form(max_length=8192)] = None,
         client_id: Annotated[str | None, Form(max_length=64)] = None,
@@ -558,8 +562,12 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
         if audience not in client.audiences:
             raise _token_error(400, "invalid_target", "audience is not available")
         scopes = set(scope.split()) if scope else set(client.scopes)
-        if not scopes or len(scopes) > 32 or not scopes <= client.scopes:
+        # A client never gets more than it registered; database clients register up to MAX_DB_SCOPES.
+        if not scopes or not scopes <= client.scopes:
             raise _token_error(400, "invalid_scope", "scope is not registered for this client")
+        if len(scopes) > MAX_TOKEN_SCOPES:
+            raise _token_error(400, "invalid_scope",
+                               f"ask for at most {MAX_TOKEN_SCOPES} scopes in one token")
         if client.workspace is not None:
             # A fixed-workspace client may repeat its own workspace; another one is an error (SPEC-006 AC-22).
             if workspace is not None and workspace != client.workspace:
@@ -656,11 +664,21 @@ def main() -> None:
         limiter = PostgresRateLimiter(config.rate_limit_database_url,per_key=config.rate_limit_per_key,
                                       global_limit=config.rate_limit_global,pool_max=config.rate_limit_pool_max,
                                       timeout=config.db_timeout_seconds,statement_timeout_ms=config.db_statement_timeout_ms)
+    service_clients: Mapping[str, ServiceClient] = config.service_clients
+    if config.service_clients_db:
+        from platform_identity.client_registry import pool_loader
+        from platform_identity.config import service_client_check
+
+        registry = ClientRegistry(config.service_clients, pool_loader(primary_pool),
+                                  service_client_check(config.token_audiences, config.shared_scope_permissions))
+        registry.refresh()  # a failure is logged; the environment clients still work and the thread retries
+        registry.start()
+        service_clients = registry
     app = create_app(
         connection_pool=primary_pool,
         rate_limiter=limiter,
         shared_scope_permissions=config.shared_scope_permissions,
-        service_clients=config.service_clients,
+        service_clients=service_clients,
         trusted_proxies=config.trusted_proxies if config.rate_limit_mode == 'postgres' else None,
         platform_verifier=TokenVerifier(platform_keys, config.platform_issuer,
                                         max_lifetime=config.platform_max_lifetime),

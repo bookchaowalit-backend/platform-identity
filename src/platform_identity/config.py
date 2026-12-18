@@ -15,6 +15,9 @@
 ``IDENTITY_BUNDLE_TOKEN_TTL_SECONDS``  lifetime of a bundle token, 60..600 (default 300; other tokens 600)
 ``IDENTITY_SERVICE_CLIENTS_JSON``  registered service clients (public keys only;
                                docs/SERVICE-CLIENTS.md)
+``IDENTITY_SERVICE_CLIENTS_DB``  ``off`` (default) or ``on``: also read fixed-workspace
+                               clients from ``platform.identity_service_clients``
+                               (platform-empire 0014), refreshed every minute
 ``IDENTITY_DECIDE_MODE``       ``shadow`` (default: decide, record nothing) or
                                ``record`` (record like the platform does)
 ``IDENTITY_SHADOW_MIRROR_KEY`` shared with the platform mirror (secret, at least 32
@@ -43,7 +46,7 @@ import math
 import os
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -153,6 +156,8 @@ class Config:
     # SPEC-006 tenancy (sign-up, members, delegation, "*" clients): None until IDENTITY_TENANCY_MODE=on, which also
     # needs platform-empire migration 0009 in the database.
     tenancy: TenancyConfig | None = field(default=None, repr=False)
+    # IDENTITY_SERVICE_CLIENTS_DB=on: also read clients from platform.identity_service_clients (client_registry).
+    service_clients_db: bool = False
     # IDENTITY_SHADOW_MIRROR_KEY: marks the platform's mirrored decides, which record mode must not record twice.
     shadow_mirror_key: str | None = field(default=None, repr=False)
 
@@ -284,7 +289,11 @@ class Config:
         if any(c.delegable_scopes and c.delegate_from not in audiences for c in service_clients.values()):
             raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON delegate_from must be an issuable audience')
         tenancy = parse_tenancy(env, service_clients, audiences, cells, bundles)
+        clients_db = (env.get("IDENTITY_SERVICE_CLIENTS_DB", "off").strip() or "off")
+        if clients_db not in ("off", "on"):
+            raise ConfigError("IDENTITY_SERVICE_CLIENTS_DB must be off or on")
         return cls(
+            service_clients_db=clients_db == "on",
             tenancy=tenancy,
             service_clients=MappingProxyType(service_clients),
             shared_scope_permissions=MappingProxyType(scope_mapping),
@@ -320,6 +329,18 @@ class Config:
             host=env.get("HOST", "0.0.0.0"),
             port=int(env.get("PORT", "8080")),
         )
+
+
+def service_client_check(audiences: frozenset[str],
+                         scope_mapping: Mapping[str, str]) -> Callable[[ServiceClient], None]:
+    """The start-up rules for IDENTITY_SERVICE_CLIENTS_JSON, applied to a client registered later."""
+    def check(client: ServiceClient) -> None:
+        if not client.audiences <= audiences:
+            raise ValueError("an audience is missing from IDENTITY_TOKEN_AUDIENCES")
+        if any(s not in scope_mapping and not _CANONICAL.fullmatch(s) for s in client.scopes):
+            raise ValueError("scopes must be mapped shared scopes or canonical permissions")
+
+    return check
 
 
 def parse_tenancy(env: Mapping[str, str], clients: Mapping[str, ServiceClient], audiences: frozenset[str],

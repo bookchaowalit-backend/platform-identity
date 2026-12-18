@@ -128,6 +128,43 @@ admits token exchange.
   not platform identities with memberships. The registration already states
   the grant.
 
+## Database registry (2026-12-18)
+
+The environment registry holds at most 32 clients of at most 32 scopes, and every change
+is a redeploy. The 51 automations of the identity cutover do not fit (9 have more than 32
+scopes; owner-mcp has 180). With `IDENTITY_SERVICE_CLIENTS_DB=on` identity also reads
+`platform.identity_service_clients` (platform-empire migration 0014) as `identity_api`
+and reads it again every minute (`src/platform_identity/client_registry.py`):
+
+- Up to 256 database clients of up to 256 scopes each. One token carries at most 128
+  scopes (platform-backend-core refuses more), so a client that registered more names the
+  subset it needs in `scope`.
+- A database client acts in one fixed workspace: no `"*"`, `delegate_from`,
+  `delegable_scopes` or `products`. Those stay in `IDENTITY_SERVICE_CLIENTS_JSON`, where
+  the tenancy settings are checked at start.
+- The same rules as at start: audiences from `IDENTITY_TOKEN_AUDIENCES`, scopes mapped or
+  canonical, RSA keys of at least 2048 bits, a subject no other client uses.
+- The environment wins. A row whose client id or subject is already taken, or that does
+  not validate, is skipped and logged by client id only.
+- A failed read keeps the clients of the last good read for up to 10 minutes, so the token
+  endpoint rides out a short outage; after that the database clients are dropped until a read
+  succeeds (fail closed, so a row disabled for a leaked key cannot outlive it).
+- `identity_api` may only read the enabled rows. The owner writes them as
+  `empire_migrator`; disabling a row removes the client within a minute.
+
+Register or change a client (the entry is the same JSON as one value of
+`IDENTITY_SERVICE_CLIENTS_JSON`, public key only):
+
+```bash
+python3 scripts/service_client_sql.py owner-mcp owner-mcp.json --audiences "$IDENTITY_TOKEN_AUDIENCES" \
+  --shared-scopes "$IDENTITY_SHARED_SCOPE_PERMISSIONS_JSON"
+# prints an INSERT ... ON CONFLICT statement; run it as empire_migrator
+python3 scripts/service_client_sql.py owner-mcp --disable   # prints the UPDATE that turns it off
+```
+
+Not covered yet: token exchange for a person (`/v1/token` with a Google id_token) still
+caps a request at 32 scopes; owner-web asks for 78 in step 6 of the cutover plan.
+
 ## Limits
 
 - Replay protection is per process. Before identity-api runs more than one
