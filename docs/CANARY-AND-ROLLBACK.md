@@ -62,6 +62,9 @@ Before any cell decides at identity, all of these must be true:
 
 ## Prerequisites before the canary
 
+The owner steps that switch P1, P2 and the client registry on, with checks and rollbacks:
+[OWNER-STEPS-2026-12-18](OWNER-STEPS-2026-12-18.md).
+
 These are found in the code; they do not change the gate.
 
 | # | What | Why | Where |
