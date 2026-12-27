@@ -1,6 +1,6 @@
 # 15 — CI/CD pipeline
 
-workflow เดียว: `.github/workflows/check.yml` (name `Check`) เรียก reusable workflows ของ `bookchaowalit/platform-ci-workflows` pin ที่ `87dc5e1c` (v1.1.1); public repo จึงใช้ GitHub-hosted runner (default `ubuntu-24.04`)
+workflow หลัก (ในแผนภาพ): `.github/workflows/check.yml` (name `Check`); อีกไฟล์คือ `.github/workflows/ci.yml` (name `CI`) รัน `bash scripts/check.sh` เมื่อ push และ pull_request เข้า `main`. ทั้งสองเรียก reusable workflows ของ `bookchaowalit/platform-ci-workflows` pin ที่ `87dc5e1c` (v1.1.1); public repo จึงใช้ GitHub-hosted runner (default `ubuntu-24.04`)
 
 ```mermaid
 flowchart TD

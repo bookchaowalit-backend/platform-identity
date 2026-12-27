@@ -1,0 +1,26 @@
+# Runs the repository's own check script, the same command as in README "Local verification".
+# Lint, typecheck, admission tests, security and image scans run in check.yml. CI never deploys.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-script:
+    # The shared workflow installs the service dependencies, so the service tests run instead of being skipped.
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-python.yml@87dc5e1c7e0416886a6371d5a101bb2ccba38edd # v1.1.1
+    with:
+      python-version: "3.12"
+      lint-command: ""
+      typecheck-command: ""
+      test-command: bash scripts/check.sh
