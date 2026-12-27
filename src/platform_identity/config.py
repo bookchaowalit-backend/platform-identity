@@ -113,6 +113,197 @@ class ConfigError(SystemExit):
     pass
 
 
+def _required(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "").strip()
+    if not value:
+        raise ConfigError(f"{name} is required")
+    return value
+
+
+def _integer(env: Mapping[str, str], name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        number = int(env.get(name, str(default)))
+    except ValueError:
+        raise ConfigError(f'{name} must be an integer') from None
+    if not minimum <= number <= maximum:
+        raise ConfigError(f'{name} is out of range')
+    return number
+
+
+def _read_issuers(env: Mapping[str, str]) -> tuple[str, str]:
+    issuer = _required(env, "IDENTITY_ISSUER").rstrip("/")
+    try:
+        require_https(issuer)
+    except ValueError as exc:
+        raise ConfigError("IDENTITY_ISSUER must be an HTTPS URL") from exc
+    platform_issuer = _required(env, "IDENTITY_PLATFORM_ISSUER")
+    if platform_issuer == issuer:
+        raise ConfigError("IDENTITY_ISSUER must differ from the platform issuer while cells trust the platform")
+    return issuer, platform_issuer
+
+
+def _read_platform_keys(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """The JWKS URL and the pinned public key; at least one must be set."""
+    jwks_url = env.get("IDENTITY_PLATFORM_JWKS_URL", "").strip() or None
+    pem = env.get("IDENTITY_PLATFORM_PUBLIC_KEY_PEM", "").strip() or None
+    if not jwks_url and not pem:
+        raise ConfigError("set IDENTITY_PLATFORM_JWKS_URL or IDENTITY_PLATFORM_PUBLIC_KEY_PEM")
+    return jwks_url, pem
+
+
+def _read_max_lifetime(env: Mapping[str, str]) -> int:
+    try:
+        max_lifetime = int(env.get("IDENTITY_PLATFORM_MAX_LIFETIME", str(MAX_LIFETIME_SECONDS)))
+    except ValueError as exc:
+        raise ConfigError("IDENTITY_PLATFORM_MAX_LIFETIME must be an integer") from exc
+    if not 0 < max_lifetime <= HARD_MAX_LIFETIME_SECONDS:
+        raise ConfigError("IDENTITY_PLATFORM_MAX_LIFETIME is out of range")
+    return max_lifetime
+
+
+def _read_decide(env: Mapping[str, str]) -> tuple[str, str | None]:
+    """The decide mode and the shared mirror key that ``record`` mode needs."""
+    mode = env.get("IDENTITY_DECIDE_MODE", "shadow").strip()
+    if mode not in DECIDE_MODES:
+        raise ConfigError(f"IDENTITY_DECIDE_MODE must be one of {', '.join(DECIDE_MODES)}")
+    mirror_key = env.get("IDENTITY_SHADOW_MIRROR_KEY", "").strip() or None
+    if mirror_key is not None and (len(mirror_key) < 32 or not re.fullmatch(r"[A-Za-z0-9_.~-]+", mirror_key)):
+        raise ConfigError("IDENTITY_SHADOW_MIRROR_KEY must be at least 32 characters of A-Z a-z 0-9 _ - . ~")
+    if mode == "record" and mirror_key is None:
+        # tasks-api may still mirror every decide; without the shared key each would be recorded twice.
+        raise ConfigError("IDENTITY_DECIDE_MODE=record needs IDENTITY_SHADOW_MIRROR_KEY (same value as tasks-api)")
+    return mode, mirror_key
+
+
+def _read_audiences(env: Mapping[str, str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The audiences ``/v1/token`` may issue for, and the cell audiences among them."""
+    audiences = frozenset(a.strip() for a in env.get("IDENTITY_TOKEN_AUDIENCES", "").split(",") if a.strip())
+    if any(not re.match(AUDIENCE_PATTERN, a) for a in audiences):
+        raise ConfigError("IDENTITY_TOKEN_AUDIENCES holds an invalid audience")
+    cells = frozenset(a.strip() for a in env.get("IDENTITY_CELL_AUDIENCES", "").split(",") if a.strip())
+    if not cells <= audiences or "platform-api" in cells:
+        raise ConfigError("IDENTITY_CELL_AUDIENCES must list IDENTITY_TOKEN_AUDIENCES entries other than platform-api")
+    return audiences, cells
+
+
+def _read_bundles(env: Mapping[str, str], audiences: frozenset[str],
+                  cells: frozenset[str]) -> dict[str, frozenset[str]]:
+    try:
+        raw_bundles = env.get("IDENTITY_AUDIENCE_BUNDLES_JSON", "").strip() or "{}"
+        if len(raw_bundles) > 8192:
+            raise ValueError()
+        return validate_audience_bundles(json.loads(raw_bundles, object_pairs_hook=_unique_pairs), audiences, cells)
+    except (TypeError, ValueError, RecursionError):
+        raise ConfigError("IDENTITY_AUDIENCE_BUNDLES_JSON must map an issuable audience to a list of other issuable"
+                          " audiences or platform-api") from None
+
+
+def _read_ceilings(env: Mapping[str, str], bundles: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    ceilings: dict[str, frozenset[str]] = {}
+    try:
+        raw = json.loads(env.get("IDENTITY_ENTITLEMENT_CEILINGS_JSON", "") or "{}", object_pairs_hook=_unique_pairs)
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError()
+        for aud, perms in raw.items():
+            if aud not in bundles or not isinstance(perms, list) or not 1 <= len(perms) <= 128:
+                raise ValueError()
+            if any(not isinstance(p, str) or not _CANONICAL.fullmatch(p)
+                   or not p.endswith((":read", ":delete")) for p in perms):
+                raise ValueError()
+            ceilings[aud] = frozenset(perms)
+    except (TypeError, ValueError, RecursionError):
+        raise ConfigError("IDENTITY_ENTITLEMENT_CEILINGS_JSON must map bundle audiences to 1..128 :read or"
+                          " :delete permissions") from None
+    return ceilings
+
+
+def _read_entitlement(
+    env: Mapping[str, str], bundles: Mapping[str, frozenset[str]],
+) -> tuple[str, str | None, uuid.UUID | None, dict[str, frozenset[str]]]:
+    """SPEC-005 paid audiences: the mode, and for ``shadow`` / ``enforce`` the URL, subject and ceilings."""
+    ent_mode = env.get("IDENTITY_ENTITLEMENT_MODE", "off").strip() or "off"
+    if ent_mode not in ("off", "shadow", "enforce"):
+        raise ConfigError("IDENTITY_ENTITLEMENT_MODE must be off, shadow or enforce")
+    if ent_mode == "off":
+        return ent_mode, None, None, {}
+    ent_url = env.get("IDENTITY_ENTITLEMENT_URL", "").strip()
+    if not valid_base_url(ent_url):
+        raise ConfigError("IDENTITY_ENTITLEMENT_URL must be an https origin with an optional plain path prefix")
+    try:
+        ent_subject = uuid.UUID(env.get("IDENTITY_ENTITLEMENT_SUBJECT", "").strip())
+    except ValueError:
+        raise ConfigError("IDENTITY_ENTITLEMENT_SUBJECT must be a UUID") from None
+    return ent_mode, ent_url, ent_subject, _read_ceilings(env, bundles)
+
+
+def _read_rate_limit(env: Mapping[str, str]) -> tuple[str, str | None]:
+    """The limiter mode and, for ``postgres``, the database it counts in."""
+    rate_mode = env.get('IDENTITY_RATE_LIMIT_MODE','local').strip()
+    if rate_mode not in ('local','postgres'):
+        raise ConfigError('IDENTITY_RATE_LIMIT_MODE must be local or postgres')
+    limiter_dsn = env.get('IDENTITY_RATE_LIMIT_DATABASE_URL','').strip() or None
+    if rate_mode == 'postgres' and limiter_dsn is None:
+        raise ConfigError('postgres mode requires IDENTITY_RATE_LIMIT_DATABASE_URL')
+    return rate_mode, limiter_dsn
+
+
+def _read_trusted_proxies(env: Mapping[str, str]) -> tuple[str, ...]:
+    proxies = tuple(p.strip() for p in env.get('IDENTITY_TRUSTED_PROXIES','').split(',') if p.strip())
+    try:
+        if len(proxies) > 32:
+            raise ValueError()
+        for proxy in proxies:
+            network = ipaddress.ip_network(proxy)
+            if network.prefixlen == 0:
+                raise ValueError()
+    except ValueError:
+        raise ConfigError('IDENTITY_TRUSTED_PROXIES must contain at most 32 explicit non-wildcard CIDRs') from None
+    return proxies
+
+
+def _read_db_timeout(env: Mapping[str, str]) -> float:
+    try:
+        db_timeout = float(env.get('IDENTITY_DB_TIMEOUT_SECONDS','5'))
+        if not math.isfinite(db_timeout) or not .1 <= db_timeout <= 30:
+            raise ValueError()
+    except ValueError:
+        raise ConfigError('IDENTITY_DB_TIMEOUT_SECONDS must be .1..30 seconds') from None
+    return db_timeout
+
+
+def _read_scope_mapping(env: Mapping[str, str]) -> dict[str, str]:
+    try:
+        raw_mapping = env.get('IDENTITY_SHARED_SCOPE_PERMISSIONS_JSON','{}')
+        if len(raw_mapping) > 16384:
+            raise ValueError()
+        return validate_shared_scope_permissions(json.loads(raw_mapping,object_pairs_hook=_unique_pairs))
+    except (TypeError,ValueError):
+        raise ConfigError('IDENTITY_SHARED_SCOPE_PERMISSIONS_JSON must map concrete shared scopes to canonical RBAC actions') from None
+
+
+def _read_service_clients(env: Mapping[str, str], audiences: frozenset[str],
+                          scope_mapping: Mapping[str, str]) -> dict[str, ServiceClient]:
+    try:
+        service_clients = parse_service_clients(env.get('IDENTITY_SERVICE_CLIENTS_JSON', ''))
+    except ValueError as exc:
+        raise ConfigError(f'IDENTITY_SERVICE_CLIENTS_JSON: {exc}') from None
+    if any(not c.audiences <= audiences for c in service_clients.values()):
+        raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON registers an audience missing from IDENTITY_TOKEN_AUDIENCES')
+    if any(s not in scope_mapping and not _CANONICAL.fullmatch(s)
+           for c in service_clients.values() for s in c.scopes):
+        raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON scopes must be mapped shared scopes or canonical permissions')
+    if any(c.delegable_scopes and c.delegate_from not in audiences for c in service_clients.values()):
+        raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON delegate_from must be an issuable audience')
+    return service_clients
+
+
+def _read_clients_db(env: Mapping[str, str]) -> bool:
+    clients_db = (env.get("IDENTITY_SERVICE_CLIENTS_DB", "off").strip() or "off")
+    if clients_db not in ("off", "on"):
+        raise ConfigError("IDENTITY_SERVICE_CLIENTS_DB must be off or on")
+    return clients_db == "on"
+
+
 @dataclass(frozen=True)
 class Config:
     database_url: str = field(repr=False)
@@ -163,152 +354,39 @@ class Config:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Config:
-        def required(name: str) -> str:
-            value = env.get(name, "").strip()
-            if not value:
-                raise ConfigError(f"{name} is required")
-            return value
-
-        issuer = required("IDENTITY_ISSUER").rstrip("/")
-        try:
-            require_https(issuer)
-        except ValueError as exc:
-            raise ConfigError("IDENTITY_ISSUER must be an HTTPS URL") from exc
-        platform_issuer = required("IDENTITY_PLATFORM_ISSUER")
-        if platform_issuer == issuer:
-            raise ConfigError("IDENTITY_ISSUER must differ from the platform issuer while cells trust the platform")
-        jwks_url = env.get("IDENTITY_PLATFORM_JWKS_URL", "").strip() or None
-        pem = env.get("IDENTITY_PLATFORM_PUBLIC_KEY_PEM", "").strip() or None
-        if not jwks_url and not pem:
-            raise ConfigError("set IDENTITY_PLATFORM_JWKS_URL or IDENTITY_PLATFORM_PUBLIC_KEY_PEM")
-        try:
-            max_lifetime = int(env.get("IDENTITY_PLATFORM_MAX_LIFETIME", str(MAX_LIFETIME_SECONDS)))
-        except ValueError as exc:
-            raise ConfigError("IDENTITY_PLATFORM_MAX_LIFETIME must be an integer") from exc
-        if not 0 < max_lifetime <= HARD_MAX_LIFETIME_SECONDS:
-            raise ConfigError("IDENTITY_PLATFORM_MAX_LIFETIME is out of range")
-        mode = env.get("IDENTITY_DECIDE_MODE", "shadow").strip()
-        if mode not in DECIDE_MODES:
-            raise ConfigError(f"IDENTITY_DECIDE_MODE must be one of {', '.join(DECIDE_MODES)}")
-        mirror_key = env.get("IDENTITY_SHADOW_MIRROR_KEY", "").strip() or None
-        if mirror_key is not None and (len(mirror_key) < 32 or not re.fullmatch(r"[A-Za-z0-9_.~-]+", mirror_key)):
-            raise ConfigError("IDENTITY_SHADOW_MIRROR_KEY must be at least 32 characters of A-Z a-z 0-9 _ - . ~")
-        if mode == "record" and mirror_key is None:
-            # tasks-api may still mirror every decide; without the shared key each would be recorded twice.
-            raise ConfigError("IDENTITY_DECIDE_MODE=record needs IDENTITY_SHADOW_MIRROR_KEY (same value as tasks-api)")
-        audiences = frozenset(a.strip() for a in env.get("IDENTITY_TOKEN_AUDIENCES", "").split(",") if a.strip())
-        if any(not re.match(AUDIENCE_PATTERN, a) for a in audiences):
-            raise ConfigError("IDENTITY_TOKEN_AUDIENCES holds an invalid audience")
-        cells = frozenset(a.strip() for a in env.get("IDENTITY_CELL_AUDIENCES", "").split(",") if a.strip())
-        if not cells <= audiences or "platform-api" in cells:
-            raise ConfigError("IDENTITY_CELL_AUDIENCES must list IDENTITY_TOKEN_AUDIENCES entries other than platform-api")
-        try:
-            raw_bundles = env.get("IDENTITY_AUDIENCE_BUNDLES_JSON", "").strip() or "{}"
-            if len(raw_bundles) > 8192:
-                raise ValueError()
-            bundles = validate_audience_bundles(json.loads(raw_bundles, object_pairs_hook=_unique_pairs),
-                                                audiences, cells)
-        except (TypeError, ValueError, RecursionError):
-            raise ConfigError("IDENTITY_AUDIENCE_BUNDLES_JSON must map an issuable audience to a list of other issuable"
-                              " audiences or platform-api") from None
-        def integer(name: str, default: int, minimum: int, maximum: int) -> int:
-            try:
-                number = int(env.get(name,str(default)))
-            except ValueError:
-                raise ConfigError(f'{name} must be an integer') from None
-            if not minimum <= number <= maximum:
-                raise ConfigError(f'{name} is out of range')
-            return number
-        bundle_ttl = integer("IDENTITY_BUNDLE_TOKEN_TTL_SECONDS", 300, 60, 600)
-
-        ent_mode = env.get("IDENTITY_ENTITLEMENT_MODE", "off").strip() or "off"
-        if ent_mode not in ("off", "shadow", "enforce"):
-            raise ConfigError("IDENTITY_ENTITLEMENT_MODE must be off, shadow or enforce")
-        ent_url, ent_subject, ceilings = None, None, {}
-        if ent_mode != "off":
-            ent_url = env.get("IDENTITY_ENTITLEMENT_URL", "").strip()
-            if not valid_base_url(ent_url):
-                raise ConfigError("IDENTITY_ENTITLEMENT_URL must be an https origin with an optional plain path prefix")
-            try:
-                ent_subject = uuid.UUID(env.get("IDENTITY_ENTITLEMENT_SUBJECT", "").strip())
-            except ValueError:
-                raise ConfigError("IDENTITY_ENTITLEMENT_SUBJECT must be a UUID") from None
-            try:
-                raw = json.loads(env.get("IDENTITY_ENTITLEMENT_CEILINGS_JSON", "") or "{}", object_pairs_hook=_unique_pairs)
-                if not isinstance(raw, dict) or not raw:
-                    raise ValueError()
-                for aud, perms in raw.items():
-                    if aud not in bundles or not isinstance(perms, list) or not 1 <= len(perms) <= 128:
-                        raise ValueError()
-                    if any(not isinstance(p, str) or not _CANONICAL.fullmatch(p)
-                           or not p.endswith((":read", ":delete")) for p in perms):
-                        raise ValueError()
-                    ceilings[aud] = frozenset(perms)
-            except (TypeError, ValueError, RecursionError):
-                raise ConfigError("IDENTITY_ENTITLEMENT_CEILINGS_JSON must map bundle audiences to 1..128 :read or"
-                                  " :delete permissions") from None
-
-        rate_mode = env.get('IDENTITY_RATE_LIMIT_MODE','local').strip()
-        if rate_mode not in ('local','postgres'):
-            raise ConfigError('IDENTITY_RATE_LIMIT_MODE must be local or postgres')
-        limiter_dsn = env.get('IDENTITY_RATE_LIMIT_DATABASE_URL','').strip() or None
-        if rate_mode == 'postgres' and limiter_dsn is None:
-            raise ConfigError('postgres mode requires IDENTITY_RATE_LIMIT_DATABASE_URL')
-        proxies = tuple(p.strip() for p in env.get('IDENTITY_TRUSTED_PROXIES','').split(',') if p.strip())
-        try:
-            if len(proxies) > 32:
-                raise ValueError()
-            for proxy in proxies:
-                network = ipaddress.ip_network(proxy)
-                if network.prefixlen == 0:
-                    raise ValueError()
-        except ValueError:
-            raise ConfigError('IDENTITY_TRUSTED_PROXIES must contain at most 32 explicit non-wildcard CIDRs') from None
-        try:
-            db_timeout = float(env.get('IDENTITY_DB_TIMEOUT_SECONDS','5'))
-            if not math.isfinite(db_timeout) or not .1 <= db_timeout <= 30:
-                raise ValueError()
-        except ValueError:
-            raise ConfigError('IDENTITY_DB_TIMEOUT_SECONDS must be .1..30 seconds') from None
-        try:
-            raw_mapping = env.get('IDENTITY_SHARED_SCOPE_PERMISSIONS_JSON','{}')
-            if len(raw_mapping) > 16384:
-                raise ValueError()
-            scope_mapping = validate_shared_scope_permissions(json.loads(raw_mapping,object_pairs_hook=_unique_pairs))
-        except (TypeError,ValueError):
-            raise ConfigError('IDENTITY_SHARED_SCOPE_PERMISSIONS_JSON must map concrete shared scopes to canonical RBAC actions') from None
-        try:
-            service_clients = parse_service_clients(env.get('IDENTITY_SERVICE_CLIENTS_JSON', ''))
-        except ValueError as exc:
-            raise ConfigError(f'IDENTITY_SERVICE_CLIENTS_JSON: {exc}') from None
-        if any(not c.audiences <= audiences for c in service_clients.values()):
-            raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON registers an audience missing from IDENTITY_TOKEN_AUDIENCES')
-        if any(s not in scope_mapping and not _CANONICAL.fullmatch(s)
-               for c in service_clients.values() for s in c.scopes):
-            raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON scopes must be mapped shared scopes or canonical permissions')
-        if any(c.delegable_scopes and c.delegate_from not in audiences for c in service_clients.values()):
-            raise ConfigError('IDENTITY_SERVICE_CLIENTS_JSON delegate_from must be an issuable audience')
+        issuer, platform_issuer = _read_issuers(env)
+        jwks_url, pem = _read_platform_keys(env)
+        max_lifetime = _read_max_lifetime(env)
+        mode, mirror_key = _read_decide(env)
+        audiences, cells = _read_audiences(env)
+        bundles = _read_bundles(env, audiences, cells)
+        bundle_ttl = _integer(env, "IDENTITY_BUNDLE_TOKEN_TTL_SECONDS", 300, 60, 600)
+        ent_mode, ent_url, ent_subject, ceilings = _read_entitlement(env, bundles)
+        rate_mode, limiter_dsn = _read_rate_limit(env)
+        proxies = _read_trusted_proxies(env)
+        db_timeout = _read_db_timeout(env)
+        scope_mapping = _read_scope_mapping(env)
+        service_clients = _read_service_clients(env, audiences, scope_mapping)
         tenancy = parse_tenancy(env, service_clients, audiences, cells, bundles)
-        clients_db = (env.get("IDENTITY_SERVICE_CLIENTS_DB", "off").strip() or "off")
-        if clients_db not in ("off", "on"):
-            raise ConfigError("IDENTITY_SERVICE_CLIENTS_DB must be off or on")
+        clients_db = _read_clients_db(env)
+        # the arguments are read in this order, so the first bad one is the one reported
         return cls(
-            service_clients_db=clients_db == "on",
+            service_clients_db=clients_db,
             tenancy=tenancy,
             service_clients=MappingProxyType(service_clients),
             shared_scope_permissions=MappingProxyType(scope_mapping),
             rate_limit_mode=rate_mode,
             rate_limit_database_url=limiter_dsn,
-            rate_limit_per_key=integer('IDENTITY_RATE_LIMIT_PER_KEY',30,1,1000000),
-            rate_limit_global=integer('IDENTITY_RATE_LIMIT_GLOBAL',300,1,1000000),
-            rate_limit_pool_max=integer('IDENTITY_RATE_LIMIT_POOL_MAX',4,1,32),
+            rate_limit_per_key=_integer(env, 'IDENTITY_RATE_LIMIT_PER_KEY', 30, 1, 1000000),
+            rate_limit_global=_integer(env, 'IDENTITY_RATE_LIMIT_GLOBAL', 300, 1, 1000000),
+            rate_limit_pool_max=_integer(env, 'IDENTITY_RATE_LIMIT_POOL_MAX', 4, 1, 32),
             trusted_proxies=proxies,
-            db_pool_max=integer('IDENTITY_DB_POOL_MAX',8,1,32),
+            db_pool_max=_integer(env, 'IDENTITY_DB_POOL_MAX', 8, 1, 32),
             db_timeout_seconds=db_timeout,
-            db_statement_timeout_ms=integer('IDENTITY_DB_STATEMENT_TIMEOUT_MS',5000,100,30000),
-            max_concurrency=integer('IDENTITY_MAX_CONCURRENCY',64,1,1024),
-            database_url=required("IDENTITY_DATABASE_URL"),
-            signing_key_pem=required("IDENTITY_SIGNING_KEY_PEM").replace("\\n", "\n"),
+            db_statement_timeout_ms=_integer(env, 'IDENTITY_DB_STATEMENT_TIMEOUT_MS', 5000, 100, 30000),
+            max_concurrency=_integer(env, 'IDENTITY_MAX_CONCURRENCY', 64, 1, 1024),
+            database_url=_required(env, "IDENTITY_DATABASE_URL"),
+            signing_key_pem=_required(env, "IDENTITY_SIGNING_KEY_PEM").replace("\\n", "\n"),
             issuer=issuer,
             platform_issuer=platform_issuer,
             platform_jwks_url=jwks_url,
@@ -329,7 +407,6 @@ class Config:
             host=env.get("HOST", "0.0.0.0"),
             port=int(env.get("PORT", "8080")),
         )
-
 
 def service_client_check(audiences: frozenset[str],
                          scope_mapping: Mapping[str, str]) -> Callable[[ServiceClient], None]:
