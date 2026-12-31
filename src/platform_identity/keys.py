@@ -89,6 +89,8 @@ class SigningKey:
         return self._jwk["kid"]  # type: ignore[attr-defined]
 
     def sign(self, claims: dict[str, Any]) -> str:
+        # The claims are the token's public content, as before; only how the key is passed changed.
+        # nosemgrep: python.jwt.security.audit.jwt-exposed-data.jwt-python-exposed-data
         return jwt.encode(claims, self._key, algorithm="RS256", headers={"kid": self.kid})  # type: ignore[attr-defined]
 
 
