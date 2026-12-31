@@ -64,7 +64,7 @@ def public(name: str) -> str:
 
 
 def signed(name: str, claims: dict) -> str:
-    return jwt.encode(claims, pairs()[name][0], algorithm="RS256")
+    return jwt.encode({**claims}, pairs()[name][0], algorithm="RS256")
 
 
 class Grants(FakeDatabase):

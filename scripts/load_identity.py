@@ -1,6 +1,6 @@
 """Load test of the identity API on this machine, with a throwaway database.
 
-    python scripts/load_identity.py [--seconds 60] [--callers 40]
+    python scripts/load_identity.py [--seconds 60] [--callers 16]
 
 PLATFORM_TEST_DSN names a disposable local fixture-admin PostgreSQL. Real
 uvicorn, real RS256 signing and verification (keys made for this run), the real
@@ -10,6 +10,10 @@ this measures this service, not the platform's rules. Callers ask for decisions
 (record mode), exchange an id_token, ask for service tokens and read the key set.
 Exits 1 when any request fails, when p95 is over the limit, or when the recorded
 decisions do not match what the callers were told. Not part of CI.
+
+Token admission holds at most 20 requests at once (4 connections and 16 waiting,
+rate_limit.bounded_pool); more are refused with 503 by design. The default of 16
+callers stays below that: --callers 40 shows the refusals.
 """
 
 from __future__ import annotations
@@ -67,7 +71,7 @@ CREATE FUNCTION platform.authorize(uuid,uuid,text,text,text,uuid,uuid,uuid,uuid,
 
 
 def key_pair() -> tuple[str, str]:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                 serialization.NoEncryption()).decode()
     public = key.public_key().public_bytes(serialization.Encoding.PEM,
@@ -157,7 +161,7 @@ def wait_until_listening(server, port):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=60)
-    parser.add_argument("--callers", type=int, default=40)
+    parser.add_argument("--callers", type=int, default=16)
     parser.add_argument("--p95-ms", type=float, default=500)
     args = parser.parse_args()
     admin = os.environ.get("PLATFORM_TEST_DSN")
@@ -188,9 +192,11 @@ def main() -> int:
             conn.execute("INSERT INTO platform.identities VALUES (%s,'google:4242','active')", (person,))
             conn.execute("INSERT INTO platform.memberships VALUES (%s,%s,'active')", (person, workspace))
             role = psycopg.sql.Identifier(isolated.runtime_role)
-            for grant in ("GRANT USAGE ON SCHEMA platform TO {}",
-                          "GRANT SELECT ON platform.identities, platform.memberships TO {}"):
-                conn.execute(psycopg.sql.SQL(grant).format(role))
+            grants = [psycopg.sql.SQL(text).format(role) for text in (
+                "GRANT USAGE ON SCHEMA platform TO {}",
+                "GRANT SELECT ON platform.identities, platform.memberships TO {}")]
+            for statement in grants:
+                conn.execute(statement)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
