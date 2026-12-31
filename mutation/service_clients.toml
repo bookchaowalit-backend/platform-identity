@@ -1,0 +1,13 @@
+# cosmic-ray: how a service client proves itself
+[cosmic-ray]
+module-path = "src/platform_identity/service_clients.py"
+timeout = 120.0
+excluded-modules = []
+test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_service_clients.py tests/service/test_client_registry.py runtime_tests/test_properties.py"
+
+[cosmic-ray.distributor]
+name = "local"
+
+[cosmic-ray.filters.operators-filter]
+# "X | None" in annotations is never run, so changing it proves nothing.
+exclude-operators = ["core/ReplaceBinaryOperator_BitOr_.*"]

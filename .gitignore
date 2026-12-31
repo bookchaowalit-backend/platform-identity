@@ -8,3 +8,6 @@ logs/
 dist/
 build/
 *.egg-info/
+.runtime/
+.hypothesis/
+.venv/
