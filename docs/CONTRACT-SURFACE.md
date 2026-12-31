@@ -45,7 +45,9 @@ preserve. `planned` interfaces do not exist yet. The `source` column is a path i
 
 ## Migration gates
 
-- tenant isolation
+- tenant isolation (offline policy evidence: `tests/test_tenant_isolation.py` runs
+  `src/platform_identity/tenant_policy.py` for every role in
+  `tests/fixtures/rbac-matrix.v1.json`; the running service does not call that module)
 - credential rotation
 - session parity
 

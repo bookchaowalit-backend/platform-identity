@@ -19,6 +19,7 @@
 | `/readyz` | — | `test_api_dependency_failure_is_safe_503_and_not_ready`, `test_bounded_primary_pool_readiness_exhaustion_and_lifespan`, `test_privileged_primary_pool_is_not_ready` | — | — |
 | `/health` | — | — | Railway health check only | **no test** |
 | Sentry scrub and init | `test_sentry.py` 8 tests | — | — | no real-client "no exception text" test (the 8 platform services have one, ops record) |
+| Tenant isolation policy (pure module, not called by the service) | `test_tenant_isolation.py` 8 tests, every role in `fixtures/rbac-matrix.v1.json` | — | — | live RLS is tested in platform-empire, not here |
 | Contract / drift checks | `test_contract_check.py` 19, `test_drift_checks.py` 17 | — | — | — |
 | Workspace admin API | — | — | — | not built |
 
