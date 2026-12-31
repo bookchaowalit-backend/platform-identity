@@ -3,7 +3,7 @@
 module-path = "src/platform_identity/app.py"
 timeout = 120.0
 excluded-modules = []
-test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service runtime_tests/test_properties.py"
+test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_app.py tests/service/test_entitlement.py tests/service/test_service_clients.py tests/service/test_isolation_and_expiry.py tests/service/test_failure_event.py"
 
 [cosmic-ray.distributor]
 name = "local"

@@ -3,7 +3,7 @@
 module-path = "src/platform_identity/auth.py"
 timeout = 120.0
 excluded-modules = []
-test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_app.py tests/service/test_isolation_and_expiry.py runtime_tests/test_properties.py"
+test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_app.py tests/service/test_isolation_and_expiry.py runtime_tests/test_properties.py::test_a_platform_token_lives_only_as_long_as_its_kind_allows runtime_tests/test_properties.py::test_an_expired_token_is_never_accepted runtime_tests/test_properties.py::test_only_a_short_undelegated_token_of_our_own_key_passes_as_identity_issued"
 
 [cosmic-ray.distributor]
 name = "local"

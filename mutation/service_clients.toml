@@ -3,7 +3,7 @@
 module-path = "src/platform_identity/service_clients.py"
 timeout = 120.0
 excluded-modules = []
-test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_service_clients.py tests/service/test_client_registry.py runtime_tests/test_properties.py"
+test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_service_clients.py tests/service/test_client_registry.py runtime_tests/test_properties.py::test_an_assertion_id_is_never_accepted_twice_while_it_lives"
 
 [cosmic-ray.distributor]
 name = "local"
