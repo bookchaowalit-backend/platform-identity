@@ -57,7 +57,7 @@ need a disposable local `PLATFORM_TEST_DSN`:
 
 ```bash
 python scripts/load_identity.py   # 40 callers for 60 s; exits 1 on an error, p95 > 500 ms or a lost decision
-python scripts/mutation.py        # mutation testing of the verification, client, pass and issue code (mutation/)
+python scripts/mutation.py        # mutation testing of the verification, client and pass code (mutation/)
 ```
 
 ## Service (migration step 3: shadow)

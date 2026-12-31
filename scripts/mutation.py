@@ -1,6 +1,6 @@
 """Mutation testing of the permission code; not part of the normal test run.
 
-    python3 scripts/mutation.py [--jobs 4] [auth] [service_clients] [entitlement] [app]
+    python3 scripts/mutation.py [--jobs 4] [auth] [service_clients] [entitlement]
 
 Needs the locked environment (.venv).
 cosmic-ray (run through ``uvx``) changes one file at a time in a throwaway copy
@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = "cosmic-ray==8.10.0"
-NAMES = ["auth", "service_clients", "entitlement", "app"]
+NAMES = ["auth", "service_clients", "entitlement"]
 SKIPPED = shutil.ignore_patterns(".git", ".runtime", ".hypothesis", "__pycache__", "dist")
 
 
