@@ -65,6 +65,9 @@ class SigningKey:
         key = load_pem_private_key(self.private_pem.encode(), password=None)
         if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < 2048:
             raise ValueError("the signing key must be an RSA private key of at least 2048 bits")
+        # Parsed once: parsing checks the whole key, about 30 ms at 2048 bits and 100 ms at 3072.
+        object.__setattr__(self, "_key", key)
+        object.__setattr__(self, "_public_key", key.public_key())
         object.__setattr__(self, "_jwk", rsa_jwk(key.public_key()))
         object.__setattr__(self, "_public_pem", key.public_key().public_bytes(
             Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode())
@@ -72,6 +75,10 @@ class SigningKey:
     @property
     def public_pem(self) -> str:
         return self._public_pem  # type: ignore[attr-defined]
+
+    @property
+    def public_key(self) -> rsa.RSAPublicKey:
+        return self._public_key  # type: ignore[attr-defined]
 
     @property
     def jwk(self) -> dict[str, Any]:
@@ -82,7 +89,7 @@ class SigningKey:
         return self._jwk["kid"]  # type: ignore[attr-defined]
 
     def sign(self, claims: dict[str, Any]) -> str:
-        return jwt.encode(claims, self.private_pem, algorithm="RS256", headers={"kid": self.kid})
+        return jwt.encode(claims, self._key, algorithm="RS256", headers={"kid": self.kid})  # type: ignore[attr-defined]
 
 
 def require_https(url: str) -> str:

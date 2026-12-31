@@ -84,7 +84,7 @@ class Tally:
         self.lock = threading.Lock()
         self.times: list[float] = []
         self.errors: list[str] = []
-        self.kinds: dict[str, int] = {}
+        self.kinds: dict[str, list[float]] = {}
         self.recorded: set[str] = set()
 
     def call(self, client, kind: str, method: str, url: str, **kwargs):
@@ -96,8 +96,9 @@ class Tally:
                 self.errors.append(f"{kind}: {type(exc).__name__}")
             return None
         with self.lock:
-            self.times.append(time.perf_counter() - started)
-            self.kinds[kind] = self.kinds.get(kind, 0) + 1
+            took = time.perf_counter() - started
+            self.times.append(took)
+            self.kinds.setdefault(kind, []).append(took)
             if answer.status_code != 200:
                 self.errors.append(f"{kind}: {answer.status_code} {answer.text[:120]}")
                 return None
@@ -183,7 +184,9 @@ def main() -> int:
         private, public = key_pair()
         registry[name] = {"subject": str(uuid.uuid4()), "workspace": str(workspace), "audiences": ["tasks-api"],
                           "scopes": ["tasks.task:read"], "public_key_pem": public}
-        work["clients"].append((name, private))
+        # Loaded once: parsing a private key per proof would slow the callers, not the service.
+        loaded = serialization.load_pem_private_key(private.encode(), None)
+        work["clients"].append((name, loaded))
 
     with temporary_database(admin, prefix="load_identity_") as isolated:
         apply_migration(isolated.admin_dsn, runtime_role=isolated.runtime_role)
@@ -228,7 +231,11 @@ def main() -> int:
     lost = len(tally.recorded - stored)
     print(f"requests={count} errors={len(tally.errors)} seconds={elapsed:.1f} rps={count / elapsed:.0f}")
     print(f"p95={p95:.0f}ms (limit {args.p95_ms:.0f}ms) callers={args.callers} readyz={ready}")
-    print(f"kinds={dict(sorted(tally.kinds.items()))} decisions told={len(tally.recorded)} "
+    for kind, times in sorted(tally.kinds.items()):
+        ordered = sorted(times)
+        print(f"{kind}: n={len(ordered)} p50={ordered[len(ordered) // 2] * 1000:.0f}ms "
+              f"p95={ordered[int(len(ordered) * 0.95)] * 1000:.0f}ms")
+    print(f"decisions told={len(tally.recorded)} "
           f"stored={len(stored)} lost={lost}")
     for line in sorted(set(tally.errors))[:10]:
         print("error:", line)
