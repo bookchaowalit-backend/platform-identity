@@ -1,0 +1,28 @@
+{
+  "schema_version": "rbac-matrix.v1",
+  "description": "Synthetic sample of the SPEC-006 role shapes (owner, admin, member, installation). Not an export of deployed role templates.",
+  "roles": {
+    "owner": [
+      "identity.member:admin",
+      "identity.member:read",
+      "identity.workspace:admin",
+      "transactions.transaction:delete",
+      "transactions.transaction:read",
+      "transactions.transaction:write"
+    ],
+    "admin": [
+      "identity.member:admin",
+      "identity.member:read",
+      "transactions.transaction:delete",
+      "transactions.transaction:read",
+      "transactions.transaction:write"
+    ],
+    "member": [
+      "transactions.transaction:read",
+      "transactions.transaction:write"
+    ],
+    "installation:example-worker": [
+      "transactions.transaction:read"
+    ]
+  }
+}
