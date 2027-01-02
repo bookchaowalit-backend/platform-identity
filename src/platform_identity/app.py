@@ -171,7 +171,8 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
                audience_bundles: Mapping[str, frozenset[str]] | None = None,
                bundle_token_ttl: int = BUNDLE_TOKEN_TTL_SECONDS,
                entitlement: Entitlement | None = None, failure_hash_key: bytes | None = None,
-               tenancy: TenancyConfig | None = None, shadow_mirror_key: str | None = None) -> FastAPI:
+               tenancy: TenancyConfig | None = None, shadow_mirror_key: str | None = None,
+               also_known_as: tuple[str, ...] = ()) -> FastAPI:
     if decide_mode not in ("shadow", "record"):
         raise ValueError("decide_mode must be shadow or record")
     if shadow_mirror_key is not None and len(shadow_mirror_key) < 32:
@@ -220,7 +221,8 @@ def create_app(*, connect: Callable[[], psycopg.Connection] | None = None, platf
             raise ValueError(f'bundle {key} carries a paid audience but has no entitlement ceiling')
     replays = ReplayCache(clock=clock)
     failures = FailureEvents(failure_hash_key, clients)  # SPEC-007
-    assertion_audiences = [f"{issuer}/v1/token", issuer]
+    # A client signs for the address it calls; every address is this one service, so a jti still counts once.
+    assertion_audiences = [a for origin in (issuer, *also_known_as) for a in (f"{origin}/v1/token", origin)]
     required_functions = [
         "platform.current_workspace()",
         "platform.authorize(uuid,uuid,text,text,text,uuid,uuid,uuid,uuid,text,boolean)",
@@ -692,6 +694,7 @@ def main() -> None:
         decide_mode=config.decide_mode,
         tenancy=config.tenancy,
         shadow_mirror_key=config.shadow_mirror_key,
+        also_known_as=config.also_known_as,
         entitlement=None if config.entitlement_mode == "off" else Entitlement(
             config.entitlement_mode, config.entitlement_ceilings,
             finance_lookup(str(config.entitlement_url), cast(uuid.UUID, config.entitlement_subject),
