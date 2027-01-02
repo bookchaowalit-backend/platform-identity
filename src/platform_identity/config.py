@@ -4,6 +4,9 @@
 ``IDENTITY_DATABASE_URL``      platform database as role ``identity_api`` (secret)
 ``IDENTITY_SIGNING_KEY_PEM``   this service's RSA private key (secret)
 ``IDENTITY_ISSUER``            this service's issuer, an HTTPS URL (decision I4)
+``IDENTITY_ALSO_KNOWN_AS``     comma-separated HTTPS origins this service is also reached at
+                               (a custom domain): a client assertion may name one of them
+                               as its audience. Tokens keep ``IDENTITY_ISSUER``
 ``IDENTITY_PLATFORM_ISSUER``   issuer of the platform tokens decide accepts
 ``IDENTITY_PLATFORM_JWKS_URL`` where those tokens' keys are published
 ``IDENTITY_PLATFORM_PUBLIC_KEY_PEM``  pinned fallback when no JWKS URL is set
@@ -141,6 +144,8 @@ class Config:
     shared_scope_permissions: Mapping[str,str] = field(default_factory=lambda:MappingProxyType({}))
     service_clients: Mapping[str, ServiceClient] = field(default_factory=lambda: MappingProxyType({}))
 
+    # IDENTITY_ALSO_KNOWN_AS: other origins of this service, accepted in client assertions only.
+    also_known_as: tuple[str, ...] = ()
     # IDENTITY_CELL_AUDIENCES: cell APIs whose exchanged tokens also carry platform-api (subset of token_audiences).
     cell_audiences: frozenset[str] = frozenset()
     # IDENTITY_AUDIENCE_BUNDLES_JSON: an exchanged token for the key also carries every member (finance-api → cells).
@@ -174,6 +179,7 @@ class Config:
             require_https(issuer)
         except ValueError as exc:
             raise ConfigError("IDENTITY_ISSUER must be an HTTPS URL") from exc
+        also_known_as = parse_origins(env.get("IDENTITY_ALSO_KNOWN_AS", ""))
         platform_issuer = required("IDENTITY_PLATFORM_ISSUER")
         if platform_issuer == issuer:
             raise ConfigError("IDENTITY_ISSUER must differ from the platform issuer while cells trust the platform")
@@ -310,6 +316,7 @@ class Config:
             database_url=required("IDENTITY_DATABASE_URL"),
             signing_key_pem=required("IDENTITY_SIGNING_KEY_PEM").replace("\\n", "\n"),
             issuer=issuer,
+            also_known_as=also_known_as,
             platform_issuer=platform_issuer,
             platform_jwks_url=jwks_url,
             platform_public_key_pem=pem.replace("\\n", "\n") if pem else None,
@@ -341,6 +348,14 @@ def service_client_check(audiences: frozenset[str],
             raise ValueError("scopes must be mapped shared scopes or canonical permissions")
 
     return check
+
+
+def parse_origins(raw: str) -> tuple[str, ...]:
+    """At most 4 plain HTTPS origins: no path, query, port trick or credentials, so the list names hosts only."""
+    origins = tuple(dict.fromkeys(o.strip().rstrip("/") for o in raw.split(",") if o.strip()))
+    if len(origins) > 4 or any(not re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+", o) for o in origins):
+        raise ConfigError("IDENTITY_ALSO_KNOWN_AS must list at most 4 plain https origins")
+    return origins
 
 
 def parse_tenancy(env: Mapping[str, str], clients: Mapping[str, ServiceClient], audiences: frozenset[str],

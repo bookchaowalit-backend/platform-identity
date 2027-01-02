@@ -77,7 +77,9 @@ The assertion must have:
 
 - `iss` = `sub` = the client id;
 - `aud` = one string, the token endpoint `<issuer>/v1/token` or the issuer
-  itself (a list is refused);
+  itself (a list is refused). An origin in `IDENTITY_ALSO_KNOWN_AS`, such as
+  `https://identity.bookchaowalit.com`, counts like the issuer here; the
+  tokens still name `IDENTITY_ISSUER`;
 - `iat` and `exp`, with `exp - iat` ≤ 300 s. Clocks may differ by up to 30 s,
   so `exp` may be at most 30 s in the past and `iat` at most 30 s ahead;
 - a `jti` that is used once.

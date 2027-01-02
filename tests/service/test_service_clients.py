@@ -109,6 +109,19 @@ class ServiceClientTest(unittest.TestCase):
     def test_the_issuer_itself_is_an_accepted_assertion_audience(self) -> None:
         self.decode(self.request(self.assertion(aud=ISSUER)))
 
+    def test_another_address_of_this_service_is_accepted_only_when_configured(self) -> None:
+        own = "https://identity.example.com"
+        self.assertEqual(self.request(self.assertion(aud=f"{own}/v1/token")).status_code, 401)
+        self.client = self.make_client(also_known_as=(own,))
+        for aud in (f"{own}/v1/token", own, TOKEN_URL, ISSUER):
+            response = self.request(self.assertion(aud=aud))
+            self.assertEqual(response.status_code, 200, aud)
+            self.assertEqual(self.decode(response)["iss"], ISSUER)  # verifiers compare it: it never changes
+        for aud in ("https://identity.example.com.evil.test/v1/token", f"{own}/v1/other", [own, ISSUER]):
+            self.assertEqual(self.request(self.assertion(aud=aud)).status_code, 401, aud)
+        once = self.assertion(aud=own)
+        self.assertEqual([self.request(once).status_code for _ in range(2)], [200, 401])
+
     def test_matching_client_id_form_field_is_accepted(self) -> None:
         self.decode(self.request(client_id="ai-gateway"))
 
@@ -302,6 +315,20 @@ class ServiceClientConfigTest(unittest.TestCase):
             Config.from_env(env)
         env["IDENTITY_SHADOW_MIRROR_KEY"] = "k" * 32
         self.assertEqual(Config.from_env(env).decide_mode, "record")
+
+    def test_config_reads_the_other_addresses(self) -> None:
+        env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],
+               "IDENTITY_ISSUER": ISSUER, "IDENTITY_PLATFORM_ISSUER": PLATFORM_ISSUER,
+               "IDENTITY_PLATFORM_PUBLIC_KEY_PEM": self.public}
+        self.assertEqual(Config.from_env(env).also_known_as, ())
+        env["IDENTITY_ALSO_KNOWN_AS"] = " https://identity.example.com/ ,https://identity.example.com"
+        self.assertEqual(Config.from_env(env).also_known_as, ("https://identity.example.com",))
+        for bad in ("http://identity.example.com", "https://identity.example.com/v1", "https://u:p@identity.example.com",
+                    "https://identity.example.com?x=1", "identity.example.com", "https://localhost",
+                    ",".join(f"https://a{i}.example.com" for i in range(5))):
+            env["IDENTITY_ALSO_KNOWN_AS"] = bad
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                Config.from_env(env)
 
     def test_config_reads_audience_bundles(self) -> None:
         env = {"IDENTITY_DATABASE_URL": "postgresql://x", "IDENTITY_SIGNING_KEY_PEM": key_pair()[0],
