@@ -51,6 +51,15 @@ The check validates repository shape and contract metadata only. It does not
 claim deployment, provider connectivity, data migration, or production
 readiness.
 
+Property tests (`runtime_tests/test_properties.py`) run with the admission tests
+(`python -m pytest -q runtime_tests`, Python 3.12). Two checks stay out of CI and
+need a disposable local `PLATFORM_TEST_DSN`:
+
+```bash
+python scripts/load_identity.py   # 40 callers for 60 s; exits 1 on an error, p95 > 500 ms or a lost decision
+python scripts/mutation.py        # mutation testing of the verification, client and pass code (mutation/)
+```
+
 ## Service (migration step 3: shadow)
 
 `src/platform_identity/` is the identity service (Python, FastAPI). In step 3

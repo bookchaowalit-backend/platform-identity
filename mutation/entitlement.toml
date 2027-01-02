@@ -1,0 +1,13 @@
+# cosmic-ray: what a workspace without a pass keeps
+[cosmic-ray]
+module-path = "src/platform_identity/entitlement.py"
+timeout = 120.0
+excluded-modules = []
+test-command = ".venv/bin/python -B -m pytest -x -q -p no:cacheprovider tests/service/test_entitlement.py"
+
+[cosmic-ray.distributor]
+name = "local"
+
+[cosmic-ray.filters.operators-filter]
+# "X | None" in annotations is never run, so changing it proves nothing.
+exclude-operators = ["core/ReplaceBinaryOperator_BitOr_.*"]

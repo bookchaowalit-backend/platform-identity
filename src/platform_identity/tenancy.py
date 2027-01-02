@@ -23,8 +23,6 @@ from typing import Annotated, Any
 
 import jwt
 import psycopg
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from psycopg import sql
@@ -203,7 +201,7 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
              google: Any, signing_key: SigningKey, issuer: str, clients: Mapping[str, ServiceClient],
              scope_permissions: Mapping[str, str], limiter: Any, address: Callable[[Request], str],
              replays: ReplayCache, assertion_audiences: list[str], clock: Callable[[], float] = time.time) -> None:
-    public_key = _public_key(signing_key)
+    public_key = signing_key.public_key
     signups = HourlyLimit(config.signup_per_hour, clock)
     keys = [config.invite_key] + ([config.invite_key_previous] if config.invite_key_previous else [])
 
@@ -414,12 +412,5 @@ def register(app: FastAPI, *, config: TenancyConfig, connection: Callable[[], Ab
 
 def own_claims(token: str, signing_key: SigningKey, issuer: str) -> dict[str, Any]:
     """Claims of an access token this identity issued (any audience); raises jwt errors."""
-    return jwt.decode(token, _public_key(signing_key), algorithms=["RS256"], issuer=issuer, leeway=OWN_TOKEN_LEEWAY_SECONDS,
+    return jwt.decode(token, signing_key.public_key, algorithms=["RS256"], issuer=issuer, leeway=OWN_TOKEN_LEEWAY_SECONDS,
                       options={"require": ["exp", "iat", "sub", "ws", "jti", "aud"], "verify_aud": False})
-
-
-def _public_key(signing_key: SigningKey) -> rsa.RSAPublicKey:
-    key = load_pem_private_key(signing_key.private_pem.encode(), password=None)
-    if not isinstance(key, rsa.RSAPrivateKey):  # SigningKey already refuses anything else
-        raise ValueError("the signing key must be an RSA private key")
-    return key.public_key()
