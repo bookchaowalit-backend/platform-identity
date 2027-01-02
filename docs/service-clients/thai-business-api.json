@@ -1,0 +1,9 @@
+{
+  "thai-business-api": {
+    "subject": "4fc1e120-11d1-430c-8687-5ea3b9c32563",
+    "workspace": "<PLATFORM_SYSTEM_WORKSPACE_ID>",
+    "audiences": ["credits-api", "security-api"],
+    "scopes": ["credits:usage-write", "audit:write"],
+    "public_key_pem": "<public half of the client key, from step 1>"
+  }
+}

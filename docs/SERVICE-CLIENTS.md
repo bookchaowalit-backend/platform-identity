@@ -184,3 +184,8 @@ caps a request at 32 scopes; owner-web asks for 78 in step 6 of the cutover plan
    new random `subject` UUID, and redeploy.
 3. The service signs a fresh assertion for every token request, caches the
    access token, and requests a new one shortly before `expires_in` ends.
+
+## Prepared clients
+
+- `thai-business-api` (usage to credits, audit to security; not registered yet):
+  [THAI-BUSINESS-API-CLIENT.md](THAI-BUSINESS-API-CLIENT.md).
